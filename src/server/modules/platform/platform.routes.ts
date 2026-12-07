@@ -223,7 +223,11 @@ export async function registerPlatformRoutes(app: FastifyInstance): Promise<void
           const usage = usageMap.get(t.id)!;
           const estimated =
             t.billingConfig && t.billingConfig.billingMode !== 'NONE'
-              ? computePlatformBillingPreview({ usage, config: t.billingConfig })
+              ? computePlatformBillingPreview({
+                  usage,
+                  tenantCurrency: t.defaultCurrency,
+                  config: t.billingConfig,
+                })
               : null;
           return {
             tenantId: t.id,
@@ -376,7 +380,11 @@ export async function registerPlatformRoutes(app: FastifyInstance): Promise<void
           );
         }
         const usage = await queryTenantPeriodUsage(tx, tenant.id, periodStart, periodEnd, tenant.billingConfig);
-        return computePlatformBillingPreview({ usage, config: tenant.billingConfig });
+        return computePlatformBillingPreview({
+          usage,
+          tenantCurrency: tenant.defaultCurrency,
+          config: tenant.billingConfig,
+        });
       });
 
       return reply.status(200).send({ data: preview, meta: { requestId: request.id } });

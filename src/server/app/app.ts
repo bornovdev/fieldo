@@ -83,6 +83,13 @@ export async function buildApp(): Promise<FastifyInstance> {
           obj.exclusiveMaximum = obj.maximum;
           delete obj.maximum;
         }
+        if (
+          (obj.nullable === true || (Array.isArray(obj.type) && obj.type.includes('null'))) &&
+          Array.isArray(obj.enum) &&
+          !obj.enum.includes(null)
+        ) {
+          obj.enum = [...obj.enum, null];
+        }
         for (const key of Object.keys(obj)) {
           obj[key] = normalizeSchema(obj[key]);
         }

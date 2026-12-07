@@ -66,6 +66,9 @@ export function StaffPage() {
   const toggleStatusMutation = useMutation({
     mutationFn: ({ staffId, isActive }: { staffId: string; isActive: boolean }) =>
       apiRequest<StaffRow>(`/staff/${staffId}`, { method: 'PATCH', body: { isActive } }),
+    onMutate: () => {
+      setToggleError(null);
+    },
     onSuccess: () => {
       setToggleError(null);
       void qc.invalidateQueries({ queryKey: ['staff'] });

@@ -65,19 +65,27 @@ export async function executeIdempotent<T>(params: {
     try {
       result = await params.handler();
     } catch (err) {
-      await prisma.idempotencyRecord.deleteMany({ where: { scopeKey: params.scopeKey, statusCode: 0 } }).catch(() => undefined);
+      await prisma.idempotencyRecord
+        .deleteMany({ where: { scopeKey: params.scopeKey, statusCode: 0, expiresAt: claimExpiry } })
+        .catch(() => undefined);
       throw err;
     }
 
     const expiresAt = new Date(Date.now() + (params.ttlSeconds ?? 86400) * 1000);
-    await prisma.idempotencyRecord.update({
-      where: { scopeKey: params.scopeKey },
+    const finalized = await prisma.idempotencyRecord.updateMany({
+      where: { scopeKey: params.scopeKey, statusCode: 0, expiresAt: claimExpiry },
       data: {
         statusCode: result.statusCode,
         responseJson: result.body as Prisma.InputJsonValue,
         expiresAt,
       },
     });
+    if (finalized.count === 0) {
+      throw new ConflictError(
+        'Idempotency claim expired before completion and was superseded by another worker',
+        'IDEMPOTENCY_CLAIM_EXPIRED',
+      );
+    }
 
     return { ...result, replayed: false };
   };

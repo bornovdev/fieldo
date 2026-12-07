@@ -714,14 +714,32 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
         if (request.body.expectedVersion !== undefined && request.body.expectedVersion !== insp.version) {
           const hasBatchItems = request.body.rooms.length > 0 || request.body.measurements.length > 0;
           if (hasBatchItems && insp.version > request.body.expectedVersion) {
-            const [existingRooms, existingMeas] = await Promise.all([
+            const submittedRoomRefs = new Set(request.body.rooms.map((rm) => rm.clientRefId));
+            const extraRoomRefs = [
+              ...new Set(
+                request.body.measurements
+                  .map((m) => m.roomClientRefId)
+                  .filter((ref): ref is string => Boolean(ref) && !submittedRoomRefs.has(ref!)),
+              ),
+            ];
+
+            const [existingRooms, extraRooms, existingMeas] = await Promise.all([
               request.body.rooms.length
                 ? tx.inspectionRoom.findMany({
                     where: {
                       inspectionId: insp.id,
                       clientRefId: { in: request.body.rooms.map((rm) => rm.clientRefId) },
                     },
-                    select: { clientRefId: true },
+                    select: { id: true, clientRefId: true, name: true, notes: true },
+                  })
+                : [],
+              extraRoomRefs.length
+                ? tx.inspectionRoom.findMany({
+                    where: {
+                      inspectionId: insp.id,
+                      clientRefId: { in: extraRoomRefs },
+                    },
+                    select: { id: true, clientRefId: true },
                   })
                 : [],
               request.body.measurements.length
@@ -730,14 +748,76 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
                       inspectionId: insp.id,
                       clientRefId: { in: request.body.measurements.map((m) => m.clientRefId) },
                     },
-                    select: { clientRefId: true },
+                    select: {
+                      clientRefId: true,
+                      roomId: true,
+                      label: true,
+                      measurementType: true,
+                      inputUnit: true,
+                      inputLength: true,
+                      inputBreadth: true,
+                      inputHeight: true,
+                      inputCount: true,
+                      inputDirectValue: true,
+                      notes: true,
+                    },
                   })
                 : [],
             ]);
-            if (
+            const existingRoomMap = new Map(existingRooms.map((r) => [r.clientRefId!, r]));
+            const refToRoomId = new Map<string, string>([
+              ...existingRooms.map((r) => [r.clientRefId!, r.id] as const),
+              ...extraRooms.map((r) => [r.clientRefId!, r.id] as const),
+            ]);
+            const existingMeasMap = new Map(existingMeas.map((m) => [m.clientRefId!, m]));
+
+            const sameDecimal = (saved: { toString(): string } | null, incoming: number | string | undefined) => {
+              if (saved === null && incoming === undefined) return true;
+              if (saved === null || incoming === undefined) return false;
+              try {
+                const roundedIncoming = new Decimal(incoming).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+                return new Decimal(saved.toString()).equals(roundedIncoming);
+              } catch {
+                return false;
+              }
+            };
+
+            const roomsMatch =
               existingRooms.length === request.body.rooms.length &&
-              existingMeas.length === request.body.measurements.length
-            ) {
+              request.body.rooms.every((rm) => {
+                const saved = existingRoomMap.get(rm.clientRefId);
+                return saved && saved.name === rm.name.trim() && (saved.notes ?? null) === (rm.notes ?? null);
+              });
+
+            const measMatch =
+              roomsMatch &&
+              existingMeas.length === request.body.measurements.length &&
+              request.body.measurements.every((m) => {
+                const saved = existingMeasMap.get(m.clientRefId);
+                if (!saved) return false;
+                let expectedRoomId: string | null = null;
+                if (m.roomId) {
+                  expectedRoomId = m.roomId;
+                } else if (m.roomClientRefId) {
+                  const resolved = refToRoomId.get(m.roomClientRefId);
+                  if (!resolved) return false;
+                  expectedRoomId = resolved;
+                }
+                return (
+                  saved.roomId === expectedRoomId &&
+                  (saved.label ?? null) === (m.label ?? null) &&
+                  saved.measurementType === m.measurementType &&
+                  saved.inputUnit === m.inputUnit &&
+                  sameDecimal(saved.inputLength, m.length) &&
+                  sameDecimal(saved.inputBreadth, m.breadth) &&
+                  sameDecimal(saved.inputHeight, m.height) &&
+                  sameDecimal(saved.inputCount, m.count) &&
+                  sameDecimal(saved.inputDirectValue, m.directValue) &&
+                  (saved.notes ?? null) === (m.notes ?? null)
+                );
+              });
+
+            if (roomsMatch && measMatch) {
               return tx.inspection.findUniqueOrThrow({
                 where: { id: insp.id },
                 include: {

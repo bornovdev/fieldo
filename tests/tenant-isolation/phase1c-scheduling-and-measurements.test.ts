@@ -202,5 +202,53 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
     expect(persistedRes.statusCode).toBe(200);
     expect(persistedRes.json().data.rooms).toHaveLength(1);
     expect(persistedRes.json().data.measurements).toHaveLength(1);
+
+    // Stale edit reusing existing clientRefId with modified dimensions must return 409 OFFLINE_SYNC_CONFLICT
+    const staleEditRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/inspections/${inspectionId}/sync`,
+      headers: { authorization: `Bearer ${supToken}` },
+      payload: {
+        expectedVersion: 1,
+        rooms: [{ clientRefId: 'offline-room-1', name: 'Master Bedroom' }],
+        measurements: [
+          {
+            clientRefId: 'offline-meas-1',
+            roomClientRefId: 'offline-room-1',
+            measurementType: 'AREA',
+            inputUnit: 'ft',
+            length: 99,
+            breadth: 10,
+            capturedOffline: true,
+          },
+        ],
+      },
+    });
+    expect(staleEditRes.statusCode).toBe(409);
+    expect(staleEditRes.json().error.code).toBe('OFFLINE_SYNC_CONFLICT');
+
+    // Measurement-only stale retry (rooms: []) with matching roomClientRefId must succeed as idempotent replay
+    const measOnlyStaleRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/inspections/${inspectionId}/sync`,
+      headers: { authorization: `Bearer ${supToken}` },
+      payload: {
+        expectedVersion: 1,
+        rooms: [],
+        measurements: [
+          {
+            clientRefId: 'offline-meas-1',
+            roomClientRefId: 'offline-room-1',
+            measurementType: 'AREA',
+            inputUnit: 'ft',
+            length: 12,
+            breadth: 10,
+            capturedOffline: true,
+          },
+        ],
+      },
+    });
+    expect(measOnlyStaleRes.statusCode).toBe(200);
+    expect(measOnlyStaleRes.json().data.measurements).toHaveLength(1);
   });
 });

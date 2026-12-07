@@ -21,20 +21,20 @@ function toCsv(rows: Array<Record<string, unknown>>): string {
   return [headers.join(','), ...rows.map((r) => headers.map((h) => esc(r[h])).join(','))].join('\n');
 }
 
-function getTenantDayBounds(now: Date, timeZone: string): { dayStart: Date; dayEnd: Date } {
-  try {
-    const fmt = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
-    const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
-    const tzWallUtcMs = Date.UTC(
+function localMidnightToUtc(year: number, month: number, day: number, timeZone: string): Date {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const getWallUtcMs = (dt: Date) => {
+    const parts = Object.fromEntries(fmt.formatToParts(dt).map((p) => [p.type, p.value]));
+    return Date.UTC(
       Number(parts.year),
       Number(parts.month) - 1,
       Number(parts.day),
@@ -42,11 +42,54 @@ function getTenantDayBounds(now: Date, timeZone: string): { dayStart: Date; dayE
       Number(parts.minute),
       Number(parts.second),
     );
-    const offsetMs = tzWallUtcMs - Math.floor(now.getTime() / 1000) * 1000;
-    const dayStart = new Date(
-      Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), 0, 0, 0) - offsetMs,
+  };
+  const targetDateMs = Date.UTC(year, month - 1, day, 0, 0, 0);
+  let guess = new Date(targetDateMs);
+  for (let i = 0; i < 2; i++) {
+    const diffMs = targetDateMs - getWallUtcMs(guess);
+    if (diffMs === 0) return guess;
+    guess = new Date(guess.getTime() + diffMs);
+  }
+  if (getWallUtcMs(guess) < targetDateMs) {
+    let lo = guess.getTime();
+    let hi = lo + 4 * 3600_000;
+    while (getWallUtcMs(new Date(hi)) < targetDateMs) {
+      hi += 4 * 3600_000;
+    }
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (getWallUtcMs(new Date(mid)) < targetDateMs) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return new Date(lo);
+  }
+  return guess;
+}
+
+function getTenantDayBounds(now: Date, timeZone: string): { dayStart: Date; dayEnd: Date } {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+    const y = Number(parts.year);
+    const m = Number(parts.month);
+    const d = Number(parts.day);
+    const dayStart = localMidnightToUtc(y, m, d, timeZone);
+    const nextLocal = new Date(Date.UTC(y, m - 1, d + 1));
+    const dayEnd = localMidnightToUtc(
+      nextLocal.getUTCFullYear(),
+      nextLocal.getUTCMonth() + 1,
+      nextLocal.getUTCDate(),
+      timeZone,
     );
-    return { dayStart, dayEnd: new Date(dayStart.getTime() + 24 * 3600_000) };
+    return { dayStart, dayEnd };
   } catch {
     const IST_OFFSET_MS = 330 * 60_000;
     const istNow = new Date(now.getTime() + IST_OFFSET_MS);

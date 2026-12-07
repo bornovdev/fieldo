@@ -37,6 +37,7 @@ export interface PlatformInvoiceLineItem {
  */
 export function computePlatformBillingPreview(params: {
   usage: TenantPeriodUsageMetrics;
+  tenantCurrency: string;
   config: Pick<
     PlatformTenantBillingConfig,
     | 'billingMode'
@@ -51,7 +52,12 @@ export function computePlatformBillingPreview(params: {
     | 'taxRatePercent'
   >;
 }) {
-  const { usage, config } = params;
+  const { usage, config, tenantCurrency } = params;
+  if (config.invoicePercentEnabled && tenantCurrency !== config.billingCurrency) {
+    throw new ValidationError(
+      `Invoice percentage billing requires tenant currency (${tenantCurrency}) to match billingCurrency (${config.billingCurrency})`,
+    );
+  }
   const lineItems: PlatformInvoiceLineItem[] = [];
 
   if (config.perAppointmentEnabled) {
@@ -613,7 +619,11 @@ export async function generatePlatformTenantInvoice(params: {
       tenant.billingConfig,
     );
 
-    const preview = computePlatformBillingPreview({ usage, config: tenant.billingConfig });
+    const preview = computePlatformBillingPreview({
+      usage,
+      tenantCurrency: tenant.defaultCurrency,
+      config: tenant.billingConfig,
+    });
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('platform_invoice_number'))`;
     const count = await tx.platformTenantInvoice.count();
     const ym = `${params.periodEnd.getUTCFullYear()}${String(params.periodEnd.getUTCMonth() + 1).padStart(2, '0')}`;

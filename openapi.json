@@ -179,7 +179,8 @@
                               ],
                               "enum": [
                                 "PLATFORM_ADMIN",
-                                "PLATFORM_SUPPORT"
+                                "PLATFORM_SUPPORT",
+                                null
                               ]
                             }
                           },
@@ -496,7 +497,8 @@
                               ],
                               "enum": [
                                 "PLATFORM_ADMIN",
-                                "PLATFORM_SUPPORT"
+                                "PLATFORM_SUPPORT",
+                                null
                               ]
                             }
                           },

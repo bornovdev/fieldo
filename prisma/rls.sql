@@ -30,6 +30,19 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM fieldo_tenant_user;
 GRANT SELECT ON tenants, roles, permissions, role_permissions TO fieldo_tenant_user;
 GRANT SELECT (id, email, full_name, phone, is_active, platform_role, created_at, updated_at) ON users TO fieldo_tenant_user;
 GRANT SELECT, INSERT ON audit_logs TO fieldo_tenant_user;
+ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_logs FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS audit_logs_tenant_select_policy ON audit_logs;
+CREATE POLICY audit_logs_tenant_select_policy ON audit_logs FOR SELECT USING (
+  current_setting('app.bypass_rls', true) = 'true'
+  OR tenant_id::text = current_setting('app.current_tenant_id', true)
+);
+DROP POLICY IF EXISTS audit_logs_tenant_insert_policy ON audit_logs;
+CREATE POLICY audit_logs_tenant_insert_policy ON audit_logs FOR INSERT WITH CHECK (
+  current_setting('app.bypass_rls', true) = 'true'
+  OR tenant_id IS NULL
+  OR tenant_id::text = current_setting('app.current_tenant_id', true)
+);
 -- Note: If the runtime DATABASE_URL role differs from the migration/RLS admin role,
 -- also execute: GRANT fieldo_tenant_user TO <runtime_db_user>;
 GRANT fieldo_tenant_user TO CURRENT_USER;
@@ -89,9 +102,11 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_policy ON %I', tbl);
       EXECUTE format(
         'CREATE POLICY tenant_isolation_policy ON %I USING (
-          tenant_id::text = current_setting(''app.current_tenant_id'', true)
+          current_setting(''app.bypass_rls'', true) = ''true''
+          OR tenant_id::text = current_setting(''app.current_tenant_id'', true)
         ) WITH CHECK (
-          tenant_id::text = current_setting(''app.current_tenant_id'', true)
+          current_setting(''app.bypass_rls'', true) = ''true''
+          OR tenant_id::text = current_setting(''app.current_tenant_id'', true)
         )',
         tbl
       );

@@ -40,6 +40,7 @@ describe('Decimal-Safe Money & Platform Billing Calculations', () => {
 
   it('computes COMBINED per-appointment + invoice percentage platform invoice preview', () => {
     const preview = computePlatformBillingPreview({
+      tenantCurrency: 'INR',
       usage: {
         tenantId: '00000000-0000-0000-0000-000000000001',
         periodStart: new Date('2026-12-01T00:00:00Z'),

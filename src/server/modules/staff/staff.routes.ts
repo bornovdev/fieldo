@@ -198,6 +198,7 @@ export async function registerStaffRoutes(app: FastifyInstance): Promise<void> {
           request.body.roleCode !== 'TENANT_OWNER';
         const deactivatingOwner = existing.role.code === 'TENANT_OWNER' && request.body.isActive === false;
         if ((demotingOwner || deactivatingOwner) && existing.isActive) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${principal.tenantId!}:tenant_owners`}))`;
           const activeOwnerCount = await tx.tenantUser.count({
             where: {
               tenantId: principal.tenantId!,

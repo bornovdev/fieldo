@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Star } from 'lucide-react';
@@ -15,6 +15,7 @@ interface FeedbackData {
 export function PublicFeedbackPage() {
   const { token } = useParams<{ token: string }>();
   const qc = useQueryClient();
+  const ratingBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [rating, setRating] = useState(5);
   const [comments, setComments] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -100,6 +101,9 @@ export function PublicFeedbackPage() {
               {[1, 2, 3, 4, 5].map((n) => (
                 <button
                   key={n}
+                  ref={(el) => {
+                    ratingBtnRefs.current[n - 1] = el;
+                  }}
                   type="button"
                   role="radio"
                   tabIndex={rating === n ? 0 : -1}
@@ -109,10 +113,14 @@ export function PublicFeedbackPage() {
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
                       e.preventDefault();
-                      setRating((prev) => Math.min(5, prev + 1));
+                      const next = Math.min(5, rating + 1);
+                      setRating(next);
+                      ratingBtnRefs.current[next - 1]?.focus();
                     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
                       e.preventDefault();
-                      setRating((prev) => Math.max(1, prev - 1));
+                      const next = Math.max(1, rating - 1);
+                      setRating(next);
+                      ratingBtnRefs.current[next - 1]?.focus();
                     }
                   }}
                   className={`rounded-xl p-2 transition ${
