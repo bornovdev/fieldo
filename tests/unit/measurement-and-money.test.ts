@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 import { computeBuiltInMeasurement, convertArea, convertLinear, convertVolume } from '../../src/server/shared-domain/units/units.js';
 import { addMoney, calculatePercent, multiplyMoney, roundMoney } from '../../src/server/shared-domain/money/money.js';
@@ -52,14 +53,14 @@ describe('Decimal-Safe Money & Platform Billing Calculations', () => {
       config: {
         billingMode: 'COMBINED',
         perAppointmentEnabled: true,
-        perAppointmentFee: '50.00' as never,
+        perAppointmentFee: new Prisma.Decimal('50.00'),
         billableAppointmentStatuses: ['COMPLETED'],
         invoicePercentEnabled: true,
-        invoicePercentageRate: '2.50' as never,
+        invoicePercentageRate: new Prisma.Decimal('2.50'),
         invoicePercentBasis: 'SUBTOTAL',
         billableInvoiceStatuses: ['ISSUED', 'PARTIALLY_PAID', 'PAID'],
         billingCurrency: 'INR',
-        taxRatePercent: '18.00' as never,
+        taxRatePercent: new Prisma.Decimal('18.00'),
       },
     });
 

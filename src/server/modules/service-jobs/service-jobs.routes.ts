@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Decimal } from 'decimal.js';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { authenticateRequest, requirePrincipal } from '../../app/middleware/authentication.js';
 import { assertPermission, hasPermission } from '../../foundation/authorization/policy.js';
@@ -11,7 +11,11 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { generateOpaqueToken, hashOpaqueToken } from '../../foundation/security/tokens.js';
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import { roundMoney } from '../../shared-domain/money/money.js';
-import { assertOrOverrideSupervisorAvailability, pickAutoAssignedSupervisor } from '../scheduling/scheduling.service.js';
+import {
+  assertEligibleSupervisor,
+  assertOrOverrideSupervisorAvailability,
+  pickAutoAssignedSupervisor,
+} from '../scheduling/scheduling.service.js';
 import { PlaceholderWhatsAppGatewayAdapter } from '../whatsapp/whatsapp.placeholder.js';
 
 const whatsappGateway = new PlaceholderWhatsAppGatewayAdapter();
@@ -90,6 +94,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       assertPermission(principal, 'jobs.manage');
 
       const booking = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM quotations WHERE id = ${request.body.quotationId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const quote = await tx.quotation.findFirst({
           where: { id: request.body.quotationId, tenantId: principal.tenantId! },
           include: {
@@ -119,20 +124,27 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
         const bookingNumber = `BKG-${String(count + 1).padStart(4, '0')}`;
         const approvedVersion = quote.versions.find((v) => v.status === 'CUSTOMER_APPROVED') ?? quote.versions[0];
 
-        return tx.serviceBooking.create({
-          data: {
-            tenantId: principal.tenantId!,
-            bookingNumber,
-            quotationId: quote.id,
-            quotationVersionId: approvedVersion.id,
-            customerId: quote.customerId,
-            siteId: quote.siteId,
-            status: proposedDate ? 'DATE_PROPOSED' : 'AWAITING_DATE',
-            proposedDate,
-            notes: request.body.notes ?? null,
-            createdByUserId: principal.userId,
-          },
-        });
+        try {
+          return await tx.serviceBooking.create({
+            data: {
+              tenantId: principal.tenantId!,
+              bookingNumber,
+              quotationId: quote.id,
+              quotationVersionId: approvedVersion.id,
+              customerId: quote.customerId,
+              siteId: quote.siteId,
+              status: proposedDate ? 'DATE_PROPOSED' : 'AWAITING_DATE',
+              proposedDate,
+              notes: request.body.notes ?? null,
+              createdByUserId: principal.userId,
+            },
+          });
+        } catch (err) {
+          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+            throw new ConflictError('A service booking already exists for this quotation');
+          }
+          throw err;
+        }
       });
 
       return reply.status(201).send({ data: booking, meta: { requestId: request.id } });
@@ -182,6 +194,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
 
         let supervisorId = request.body.assignedSupervisorId ?? null;
         if (supervisorId) {
+          await assertEligibleSupervisor(tx, principal.tenantId!, supervisorId);
           await assertOrOverrideSupervisorAvailability({
             tx,
             tenantId: principal.tenantId!,
@@ -261,6 +274,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
           data: { status: 'SCHEDULED', confirmedStart: start, confirmedEnd: end },
         });
 
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${principal.tenantId!}:job_number`}))`;
         const jobCount = await tx.serviceJob.count({ where: { tenantId: principal.tenantId! } });
         const jobNumber = `JOB-${String(jobCount + 1).padStart(4, '0')}`;
 
@@ -282,6 +296,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
             scopeSnapshotJson: version.lines.map((l) => ({
               roomName: l.roomName,
               serviceName: l.serviceName,
+              customerSpecification: l.customerSpecification ?? null,
               quantity: l.quantity.toString(),
               unit: l.unit,
               unitRate: l.unitRate.toString(),
@@ -410,6 +425,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       if (!canManage && !canExec) throw new ForbiddenError('Insufficient job permission');
 
       const job = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM service_jobs WHERE id = ${request.params.jobId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const existing = await tx.serviceJob.findFirst({
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
         });
@@ -460,6 +476,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       if (!canManage && !canExec) throw new ForbiddenError('Insufficient job permission');
 
       const job = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM service_jobs WHERE id = ${request.params.jobId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const existing = await tx.serviceJob.findFirst({
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
         });
@@ -511,6 +528,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       if (!canManage && !canExec) throw new ForbiddenError('Insufficient job permission');
 
       const updated = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM service_jobs WHERE id = ${request.params.jobId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const job = await tx.serviceJob.findFirst({
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
         });
@@ -572,9 +590,20 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       if (!principal.tenantId) throw new ForbiddenError('Tenant context required');
       assertPermission(principal, 'jobs.manage');
 
-      const rawQty = new Decimal(request.body.quantity);
-      const rawRate = new Decimal(request.body.unitRate);
-      const rawTaxPct = new Decimal(request.body.taxRatePercent);
+      let rawQty: Decimal;
+      let rawRate: Decimal;
+      let rawTaxPct: Decimal;
+      try {
+        rawQty = new Decimal(typeof request.body.quantity === 'string' ? request.body.quantity.trim() : request.body.quantity);
+        rawRate = new Decimal(typeof request.body.unitRate === 'string' ? request.body.unitRate.trim() : request.body.unitRate);
+        rawTaxPct = new Decimal(
+          typeof request.body.taxRatePercent === 'string'
+            ? request.body.taxRatePercent.trim()
+            : request.body.taxRatePercent,
+        );
+      } catch {
+        throw new ValidationError('Invalid numeric value for quantity, unitRate, or taxRatePercent');
+      }
       if (!rawQty.isFinite() || rawQty.lte(0) || !rawRate.isFinite() || rawRate.lt(0)) {
         throw new ValidationError('Invalid quantity or unitRate');
       }
@@ -583,14 +612,24 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       }
 
       const qty = rawQty.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+      if (qty.lte(0) || qty.gt('9999999999.9999')) {
+        throw new ValidationError('quantity must be positive and within DECIMAL(14,4) bounds');
+      }
       const rate = rawRate.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (rate.gt('9999999999.99')) {
+        throw new ValidationError('unitRate exceeds DECIMAL(12,2) bounds');
+      }
       const taxPct = rawTaxPct.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
       const sub = qty.times(rate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       const tax = sub.times(taxPct).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       const total = sub.plus(tax);
+      if (total.gt('999999999999.99')) {
+        throw new ValidationError('Add-on total exceeds DECIMAL(14,2) bounds');
+      }
 
       const addOn = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM service_jobs WHERE id = ${request.params.jobId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const job = await tx.serviceJob.findFirst({
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
           include: { invoices: { where: { status: { not: 'VOID' } }, select: { id: true } } },
@@ -663,6 +702,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       if (!canManage && !canExec) throw new ForbiddenError('Insufficient job permission');
 
       const completed = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM service_jobs WHERE id = ${request.params.jobId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const job = await tx.serviceJob.findFirst({
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
           include: { checklistResults: true },
@@ -685,6 +725,16 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
           throw new ValidationError(
             `Complete all required checklist items before closing (${incompleteRequired.length} remaining)`,
           );
+        }
+
+        const needsPhoto = job.checklistResults.some((c) => c.requiresPhoto && (c.isRequired || c.isCompleted));
+        if (needsPhoto) {
+          const mediaCount = await tx.mediaAsset.count({
+            where: { tenantId: principal.tenantId!, entityType: 'JOB', entityId: job.id },
+          });
+          if (mediaCount === 0) {
+            throw new ValidationError('At least one job photo is required for checklist items that require photo evidence');
+          }
         }
 
         const updated = await tx.serviceJob.update({
@@ -738,6 +788,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
       assertPermission(principal, 'jobs.manage');
 
       const result = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM service_jobs WHERE id = ${request.params.jobId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const job = await tx.serviceJob.findFirst({
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
         });
@@ -747,6 +798,7 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
           where: { id: job.customerId, tenantId: principal.tenantId! },
         });
 
+        await tx.$executeRaw`SELECT 1 FROM feedbacks WHERE job_id = ${job.id}::uuid FOR UPDATE`;
         const existingFb = await tx.feedback.findUnique({
           where: { jobId: job.id },
           select: { status: true },

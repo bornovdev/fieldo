@@ -33,6 +33,9 @@ export function PublicFeedbackPage() {
         body: { rating, comments: comments || undefined },
       }),
     onSuccess: () => {
+      qc.setQueryData<FeedbackData>(['public-feedback', token], (prev) =>
+        prev ? { ...prev, status: 'RECEIVED', rating, comments: comments || null } : prev,
+      );
       void qc.invalidateQueries({ queryKey: ['public-feedback', token] });
       setErrorMsg(null);
     },
@@ -99,9 +102,19 @@ export function PublicFeedbackPage() {
                   key={n}
                   type="button"
                   role="radio"
+                  tabIndex={rating === n ? 0 : -1}
                   aria-checked={rating === n}
                   aria-label={`${n} out of 5 stars`}
                   onClick={() => setRating(n)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setRating((prev) => Math.min(5, prev + 1));
+                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setRating((prev) => Math.max(1, prev - 1));
+                    }
+                  }}
                   className={`rounded-xl p-2 transition ${
                     rating >= n ? 'text-[#83502D]' : 'text-[#D1D5DB]'
                   }`}
@@ -113,6 +126,7 @@ export function PublicFeedbackPage() {
 
             <textarea
               rows={3}
+              maxLength={1000}
               value={comments}
               onChange={(e) => setComments(e.target.value)}
               placeholder="Share any comments..."

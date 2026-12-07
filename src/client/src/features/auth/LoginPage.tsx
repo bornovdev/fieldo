@@ -51,7 +51,10 @@ export function LoginPage() {
           </p>
 
           {error && (
-            <div className="mt-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-sm font-medium text-[#DC2626]">
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-sm font-medium text-[#DC2626]"
+            >
               {error}
             </div>
           )}

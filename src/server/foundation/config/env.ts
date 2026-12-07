@@ -26,7 +26,17 @@ let cachedEnv: AppEnv | null = null;
 
 export function getEnv(): AppEnv {
   if (!cachedEnv) {
-    cachedEnv = envSchema.parse(process.env);
+    const parsed = envSchema.parse(process.env);
+    if (parsed.NODE_ENV === 'production') {
+      const placeholderSecrets = new Set([
+        'replace-with-32-plus-char-random-secret',
+        'replace-with-different-32-plus-char-random-secret',
+      ]);
+      if (placeholderSecrets.has(parsed.JWT_ACCESS_SECRET) || placeholderSecrets.has(parsed.JWT_REFRESH_SECRET)) {
+        throw new Error('Production startup rejected: replace placeholder JWT secrets before running in production');
+      }
+    }
+    cachedEnv = parsed;
   }
   return cachedEnv;
 }

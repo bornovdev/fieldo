@@ -3,6 +3,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { authenticateRequest, requirePrincipal } from '../../app/middleware/authentication.js';
 import { getEnv } from '../../foundation/config/env.js';
+import { UnauthorizedError } from '../../foundation/errors/app-error.js';
 import {
   completePasswordReset,
   getMeProfile,
@@ -32,6 +33,34 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
           deviceId: z.string().max(128).optional(),
           deviceName: z.string().max(128).optional(),
         }),
+        response: {
+          200: z.object({
+            data: z.object({
+              accessToken: z.string(),
+              refreshToken: z.string().optional().describe('Returned for MOBILE clients; WEB clients receive HttpOnly cookie fieldo_refresh_token'),
+              expiresInSeconds: z.number().int(),
+              user: z.object({
+                id: z.string().uuid(),
+                email: z.string().email(),
+                fullName: z.string(),
+                platformRole: z.enum(['PLATFORM_ADMIN', 'PLATFORM_SUPPORT']).nullable(),
+              }),
+              activeTenant: z
+                .object({
+                  id: z.string().uuid(),
+                  name: z.string(),
+                  slug: z.string(),
+                  currency: z.string(),
+                  timezone: z.string(),
+                  roleCode: z.string(),
+                  roleName: z.string(),
+                })
+                .nullable(),
+              permissions: z.array(z.string()),
+            }),
+            meta: z.object({ requestId: z.string() }),
+          }),
+        },
       },
     },
     async (request, reply) => {
@@ -74,6 +103,16 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
             refreshToken: z.string().min(10).optional(),
           })
           .optional(),
+        response: {
+          200: z.object({
+            data: z.object({
+              accessToken: z.string(),
+              refreshToken: z.string().optional().describe('Returned for MOBILE clients; WEB clients receive rotated HttpOnly cookie fieldo_refresh_token'),
+              expiresInSeconds: z.number().int(),
+            }),
+            meta: z.object({ requestId: z.string() }),
+          }),
+        },
       },
     },
     async (request, reply) => {
@@ -82,15 +121,7 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
       const token = tokenFromBody ?? tokenFromCookie;
 
       if (!token) {
-        return reply.status(401).send({
-          error: {
-            code: 'MISSING_REFRESH_TOKEN',
-            message: 'Refresh token is required',
-            details: null,
-            retryable: false,
-            requestId: request.id,
-          },
-        });
+        throw new UnauthorizedError('Refresh token is required', 'MISSING_REFRESH_TOKEN');
       }
 
       const rotated = await refreshSession(token, request.ip);
@@ -122,7 +153,7 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
       schema: {
         tags: ['Auth'],
         summary: 'Revoke current session (Bearer token or web refresh cookie)',
-        security: [{ bearerAuth: [] }],
+        security: [{ bearerAuth: [] }, { refreshCookieAuth: [] }],
       },
     },
     async (request, reply) => {
@@ -199,6 +230,40 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
         tags: ['Auth'],
         summary: 'Current authenticated user, active tenant, and resolved permissions',
         security: [{ bearerAuth: [] }],
+        response: {
+          200: z.object({
+            data: z.object({
+              user: z.object({
+                id: z.string().uuid(),
+                email: z.string().email(),
+                fullName: z.string(),
+                phone: z.string().nullable(),
+                platformRole: z.enum(['PLATFORM_ADMIN', 'PLATFORM_SUPPORT']).nullable(),
+              }),
+              activeTenant: z
+                .object({
+                  id: z.string().uuid(),
+                  name: z.string(),
+                  slug: z.string(),
+                  currency: z.string(),
+                  timezone: z.string(),
+                  roleCode: z.string(),
+                  roleName: z.string(),
+                })
+                .nullable(),
+              memberships: z.array(
+                z.object({
+                  tenantId: z.string().uuid(),
+                  tenantName: z.string(),
+                  tenantSlug: z.string(),
+                  roleCode: z.string(),
+                }),
+              ),
+              permissions: z.array(z.string()),
+            }),
+            meta: z.object({ requestId: z.string() }),
+          }),
+        },
       },
     },
     async (request, reply) => {

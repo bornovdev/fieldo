@@ -11,6 +11,11 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT"
+      },
+      "refreshCookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "fieldo_refresh_token"
       }
     },
     "schemas": {}
@@ -134,7 +139,135 @@
         },
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "accessToken": {
+                          "type": "string"
+                        },
+                        "refreshToken": {
+                          "type": "string",
+                          "description": "Returned for MOBILE clients; WEB clients receive HttpOnly cookie fieldo_refresh_token"
+                        },
+                        "expiresInSeconds": {
+                          "type": "integer"
+                        },
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "email": {
+                              "type": "string",
+                              "format": "email"
+                            },
+                            "fullName": {
+                              "type": "string"
+                            },
+                            "platformRole": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "enum": [
+                                "PLATFORM_ADMIN",
+                                "PLATFORM_SUPPORT"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "email",
+                            "fullName",
+                            "platformRole"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "activeTenant": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "slug": {
+                              "type": "string"
+                            },
+                            "currency": {
+                              "type": "string"
+                            },
+                            "timezone": {
+                              "type": "string"
+                            },
+                            "roleCode": {
+                              "type": "string"
+                            },
+                            "roleName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name",
+                            "slug",
+                            "currency",
+                            "timezone",
+                            "roleCode",
+                            "roleName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "permissions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "accessToken",
+                        "expiresInSeconds",
+                        "user",
+                        "activeTenant",
+                        "permissions"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         }
       }
@@ -171,7 +304,53 @@
         },
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "accessToken": {
+                          "type": "string"
+                        },
+                        "refreshToken": {
+                          "type": "string",
+                          "description": "Returned for MOBILE clients; WEB clients receive rotated HttpOnly cookie fieldo_refresh_token"
+                        },
+                        "expiresInSeconds": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "accessToken",
+                        "expiresInSeconds"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         }
       }
@@ -185,6 +364,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "refreshCookieAuth": []
           }
         ],
         "responses": {
@@ -278,7 +460,159 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "email": {
+                              "type": "string",
+                              "format": "email"
+                            },
+                            "fullName": {
+                              "type": "string"
+                            },
+                            "phone": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "platformRole": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "enum": [
+                                "PLATFORM_ADMIN",
+                                "PLATFORM_SUPPORT"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "email",
+                            "fullName",
+                            "phone",
+                            "platformRole"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "activeTenant": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "slug": {
+                              "type": "string"
+                            },
+                            "currency": {
+                              "type": "string"
+                            },
+                            "timezone": {
+                              "type": "string"
+                            },
+                            "roleCode": {
+                              "type": "string"
+                            },
+                            "roleName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name",
+                            "slug",
+                            "currency",
+                            "timezone",
+                            "roleCode",
+                            "roleName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "memberships": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "tenantId": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "tenantName": {
+                                "type": "string"
+                              },
+                              "tenantSlug": {
+                                "type": "string"
+                              },
+                              "roleCode": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "tenantId",
+                              "tenantName",
+                              "tenantSlug",
+                              "roleCode"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "permissions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "user",
+                        "activeTenant",
+                        "memberships",
+                        "permissions"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         }
       }
@@ -400,7 +734,7 @@
                   },
                   "defaultTaxRatePercent": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$"
+                    "pattern": "^\\d{1,3}(\\.\\d{1,2})?$"
                   },
                   "slotDurationMinutes": {
                     "type": "integer",
@@ -417,7 +751,7 @@
                   },
                   "supervisorMaxDiscountPct": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$"
+                    "pattern": "^\\d{1,3}(\\.\\d{1,2})?$"
                   },
                   "supervisorCanRecordPayment": {
                     "type": "boolean"
@@ -2008,11 +2342,11 @@
                   },
                   "defaultRate": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$"
+                    "pattern": "^\\d{1,10}(\\.\\d{1,2})?$"
                   },
                   "taxRatePercent": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$",
+                    "pattern": "^\\d{1,3}(\\.\\d{1,2})?$",
                     "default": "18.00"
                   },
                   "estimatedDurationMinutes": {
@@ -2020,7 +2354,8 @@
                       "integer",
                       "null"
                     ],
-                    "exclusiveMinimum": 0
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647
                   },
                   "checklistTemplateId": {
                     "type": [
@@ -2089,11 +2424,11 @@
                   },
                   "defaultRate": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$"
+                    "pattern": "^\\d{1,10}(\\.\\d{1,2})?$"
                   },
                   "taxRatePercent": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$"
+                    "pattern": "^\\d{1,3}(\\.\\d{1,2})?$"
                   },
                   "isActive": {
                     "type": "boolean"
@@ -3302,6 +3637,7 @@
                   },
                   "clientRefId": {
                     "type": "string",
+                    "minLength": 1,
                     "maxLength": 100
                   },
                   "notes": {
@@ -3422,6 +3758,7 @@
                   },
                   "clientRefId": {
                     "type": "string",
+                    "minLength": 1,
                     "maxLength": 100
                   },
                   "label": {
@@ -4233,6 +4570,18 @@
                       }
                     ]
                   },
+                  "validUntil": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "validDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 365
+                  },
                   "termsAndConditions": {
                     "type": "string",
                     "maxLength": 2000
@@ -4495,8 +4844,7 @@
             "content": {
               "text/html": {
                 "schema": {
-                  "type": "string",
-                  "description": "Printable HTML quotation document"
+                  "type": "string"
                 }
               }
             }
@@ -5230,8 +5578,7 @@
             "content": {
               "text/html": {
                 "schema": {
-                  "type": "string",
-                  "description": "Printable HTML customer invoice document"
+                  "type": "string"
                 }
               }
             }
@@ -5312,8 +5659,8 @@
             },
             "in": "header",
             "name": "idempotency-key",
-            "required": false,
-            "description": "Idempotency key; retries after a committed payment must reuse the original key"
+            "required": true,
+            "description": "Required idempotency key; retries must reuse the original key"
           }
         ],
         "security": [
@@ -5511,108 +5858,55 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Report payload as JSON or CSV depending on format query parameter",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
+                  "type": "object",
+                  "properties": {
+                    "data": {
                       "type": "object",
                       "properties": {
-                        "data": {
-                          "type": "object",
-                          "properties": {
-                            "reportType": {
-                              "type": "string"
-                            },
-                            "rows": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "additionalProperties": {}
-                              }
-                            }
-                          },
-                          "required": [
-                            "reportType",
-                            "rows"
-                          ],
-                          "additionalProperties": false
+                        "reportType": {
+                          "type": "string"
                         },
-                        "meta": {
-                          "type": "object",
-                          "properties": {
-                            "requestId": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "requestId"
-                          ],
-                          "additionalProperties": false
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          }
                         }
                       },
                       "required": [
-                        "data",
-                        "meta"
+                        "reportType",
+                        "rows"
                       ],
                       "additionalProperties": false
                     },
-                    {
-                      "type": "string"
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "requestId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "requestId"
+                      ],
+                      "additionalProperties": false
                     }
-                  ]
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "text/csv": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "data": {
-                          "type": "object",
-                          "properties": {
-                            "reportType": {
-                              "type": "string"
-                            },
-                            "rows": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "additionalProperties": {}
-                              }
-                            }
-                          },
-                          "required": [
-                            "reportType",
-                            "rows"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "meta": {
-                          "type": "object",
-                          "properties": {
-                            "requestId": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "requestId"
-                          ],
-                          "additionalProperties": false
-                        }
-                      },
-                      "required": [
-                        "data",
-                        "meta"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ]
+                  "type": "string"
                 }
               }
             }

@@ -115,6 +115,7 @@ export async function registerEnquiryRoutes(app: FastifyInstance): Promise<void>
           if (!site) throw new NotFoundError('Site not found for this customer');
         }
 
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${principal.tenantId!}:conv:${customer.id}`}))`;
         let conversation = await tx.conversation.findFirst({
           where: { tenantId: principal.tenantId!, customerId: customer.id },
           orderBy: { createdAt: 'desc' },
@@ -332,6 +333,11 @@ export async function registerEnquiryRoutes(app: FastifyInstance): Promise<void>
             deliveryStatus: dispatch.status,
             createdByUserId: principal.userId,
           },
+        });
+
+        await tx.conversation.update({
+          where: { id: conversationId },
+          data: { lastMessageAt: new Date() },
         });
 
         await tx.notificationOutbox.create({

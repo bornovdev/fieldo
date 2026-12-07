@@ -391,6 +391,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         await tx.$executeRaw`SELECT 1 FROM appointments WHERE id = ${request.params.appointmentId}::uuid FOR UPDATE`;
         const existing = await tx.appointment.findFirst({
           where: { id: request.params.appointmentId, tenantId: principal.tenantId! },
+          include: { inspection: true },
         });
         if (!existing) throw new NotFoundError('Appointment not found');
         assertAppointmentTransition(existing.status, 'CONFIRMED');
@@ -400,6 +401,16 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
           throw new ValidationError('Supervisor must be assigned before confirming appointment');
         }
         await assertEligibleSupervisor(tx, principal.tenantId!, supervisorId);
+
+        if (existing.inspection && supervisorId !== existing.assignedSupervisorId) {
+          if (existing.inspection.status === 'APPROVED') {
+            throw new ConflictError('Cannot reassign supervisor after inspection is approved');
+          }
+          await tx.inspection.update({
+            where: { id: existing.inspection.id },
+            data: { inspectorTenantUserId: supervisorId },
+          });
+        }
 
         const settings = await tx.tenantSettings.findUnique({ where: { tenantId: principal.tenantId! } });
         const check = await assertOrOverrideSupervisorAvailability({
@@ -653,6 +664,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
       if (!canManage && !canCapture) throw new ForbiddenError('Insufficient permission');
 
       const result = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM appointments WHERE id = ${request.params.appointmentId}::uuid FOR UPDATE`;
         const appt = await tx.appointment.findFirst({
           where: { id: request.params.appointmentId, tenantId: principal.tenantId! },
           include: { inspection: true },
@@ -724,11 +736,17 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
       if (endsAt <= startsAt) throw new ValidationError('endsAt must be after startsAt');
 
       const block = await withTenantDb(principal.tenantId, async (tx) => {
-        await lockSupervisorSchedule(tx, request.params.staffId);
+        const staffMember = await tx.tenantUser.findFirst({
+          where: { id: request.params.staffId, tenantId: principal.tenantId! },
+          select: { id: true },
+        });
+        if (!staffMember) throw new NotFoundError('Staff member not found in tenant');
+
+        await lockSupervisorSchedule(tx, staffMember.id);
         const conflicts = await findSupervisorConflicts({
           tx,
           tenantId: principal.tenantId!,
-          supervisorTenantUserId: request.params.staffId,
+          supervisorTenantUserId: staffMember.id,
           start: startsAt,
           end: endsAt,
           bufferMinutes: 0,
@@ -736,7 +754,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         const created = await tx.staffUnavailability.create({
           data: {
             tenantId: principal.tenantId!,
-            tenantUserId: request.params.staffId,
+            tenantUserId: staffMember.id,
             startsAt,
             endsAt,
             reason: request.body.reason ?? null,

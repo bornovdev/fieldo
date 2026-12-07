@@ -232,14 +232,21 @@ export function PublicQuotePage() {
             </div>
           )}
 
-          {!disabled && q.status !== 'CUSTOMER_APPROVED' && (
+          {(q.status === 'CUSTOMER_APPROVED' || q.status === 'CUSTOMER_REJECTED') && (
+            <div className="rounded-xl border border-[#E6D3C1] bg-[#FAF4EE] p-4 text-sm font-semibold text-[#57331B]">
+              Decision recorded: {q.status.replace('_', ' ')}
+            </div>
+          )}
+
+          {!disabled && q.status !== 'CUSTOMER_APPROVED' && q.status !== 'CUSTOMER_REJECTED' && (
             <div className="border-t border-[#EEF0F4] pt-5 space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                  <label htmlFor="quote-preferred-date" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                     Preferred Service Date (Optional — confirmed separately)
                   </label>
                   <input
+                    id="quote-preferred-date"
                     type="date"
                     value={preferredDate}
                     onChange={(e) => setPreferredDate(e.target.value)}
@@ -247,10 +254,12 @@ export function PublicQuotePage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                  <label htmlFor="quote-comments" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                     Comments / Notes
                   </label>
                   <input
+                    id="quote-comments"
+                    maxLength={1000}
                     value={comments}
                     onChange={(e) => setComments(e.target.value)}
                     placeholder="Any timing or scope notes..."

@@ -122,17 +122,22 @@ CREATE INDEX "quotation_lines_tenant_id_quotation_version_id_idx" ON "quotation_
 -- CreateIndex
 CREATE INDEX "quotation_decisions_tenant_id_quotation_id_idx" ON "quotation_decisions"("tenant_id", "quotation_id");
 
+-- Composite parent uniqueness for tenant & quotation ownership
+CREATE UNIQUE INDEX "quotations_tenant_id_id_key" ON "quotations"("tenant_id", "id");
+CREATE UNIQUE INDEX "quotation_versions_tenant_id_id_key" ON "quotation_versions"("tenant_id", "id");
+CREATE UNIQUE INDEX "quotation_versions_tenant_id_quotation_id_id_key" ON "quotation_versions"("tenant_id", "quotation_id", "id");
+
 -- AddForeignKey
 ALTER TABLE "quotations" ADD CONSTRAINT "quotations_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "quotation_versions" ADD CONSTRAINT "quotation_versions_quotation_id_fkey" FOREIGN KEY ("quotation_id") REFERENCES "quotations"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "quotation_versions" ADD CONSTRAINT "quotation_versions_quotation_id_fkey" FOREIGN KEY ("tenant_id", "quotation_id") REFERENCES "quotations"("tenant_id", "id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "quotation_lines" ADD CONSTRAINT "quotation_lines_quotation_version_id_fkey" FOREIGN KEY ("quotation_version_id") REFERENCES "quotation_versions"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "quotation_lines" ADD CONSTRAINT "quotation_lines_quotation_version_id_fkey" FOREIGN KEY ("tenant_id", "quotation_version_id") REFERENCES "quotation_versions"("tenant_id", "id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "quotation_decisions" ADD CONSTRAINT "quotation_decisions_quotation_id_fkey" FOREIGN KEY ("quotation_id") REFERENCES "quotations"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "quotation_decisions" ADD CONSTRAINT "quotation_decisions_quotation_id_fkey" FOREIGN KEY ("tenant_id", "quotation_id") REFERENCES "quotations"("tenant_id", "id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "quotation_decisions" ADD CONSTRAINT "quotation_decisions_quotation_version_id_fkey" FOREIGN KEY ("quotation_version_id") REFERENCES "quotation_versions"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "quotation_decisions" ADD CONSTRAINT "quotation_decisions_quotation_version_id_fkey" FOREIGN KEY ("tenant_id", "quotation_id", "quotation_version_id") REFERENCES "quotation_versions"("tenant_id", "quotation_id", "id") ON DELETE CASCADE ON UPDATE CASCADE;

@@ -41,8 +41,12 @@ async function assertMediaParentAccess(
   }
 
   if (entityType === 'PAYMENT_PROOF') {
-    if (hasPermission(principal, 'invoices.read_all') || hasPermission(principal, 'payments.record')) return;
-    throw new ForbiddenError('Insufficient permission for payment proof media');
+    if (!hasPermission(principal, 'invoices.read_all') && !hasPermission(principal, 'payments.record')) {
+      throw new ForbiddenError('Insufficient permission for payment proof media');
+    }
+    const pay = await tx.payment.findFirst({ where: { id: entityId, tenantId }, select: { id: true } });
+    if (!pay) throw new NotFoundError('Payment not found');
+    return;
   }
 }
 
@@ -87,6 +91,20 @@ export async function registerMediaRoutes(app: FastifyInstance): Promise<void> {
 
       const asset = await withTenantDb(principal.tenantId, async (tx) => {
         await assertMediaParentAccess(tx, principal, request.body.entityType, request.body.entityId);
+        if (request.body.roomId) {
+          if (request.body.entityType !== 'INSPECTION') {
+            throw new ValidationError('roomId is only valid for INSPECTION media');
+          }
+          const rm = await tx.inspectionRoom.findFirst({
+            where: {
+              id: request.body.roomId,
+              inspectionId: request.body.entityId,
+              tenantId: principal.tenantId!,
+            },
+            select: { id: true },
+          });
+          if (!rm) throw new NotFoundError('Room not found in this inspection');
+        }
         return tx.mediaAsset.create({
           data: {
             tenantId: principal.tenantId!,

@@ -130,19 +130,23 @@ export function EnquiriesPage() {
       void qc.invalidateQueries({ queryKey: ['enquiries'] });
       void qc.invalidateQueries({ queryKey: ['enquiry', activeEnquiryId] });
       setNotice('Enquiry transitioned to INSPECTION_REQUIRED.');
+      setErrorMsg(null);
     },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to request inspection'),
   });
 
   const closeLostMut = useMutation({
-    mutationFn: () =>
+    mutationFn: (reason: string) =>
       apiRequest(`/enquiries/${activeEnquiryId}/close-lost`, {
         method: 'POST',
-        body: { reason: 'Closed by operations admin' },
+        body: { reason },
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['enquiries'] });
       void qc.invalidateQueries({ queryKey: ['enquiry', activeEnquiryId] });
+      setErrorMsg(null);
     },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to close enquiry as lost'),
   });
 
   const detail = detailQuery.data;
@@ -308,8 +312,13 @@ export function EnquiriesPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => closeLostMut.mutate()}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#4B5563]"
+                      onClick={() => {
+                        const reason = window.prompt('Enter reason for closing as lost (min 3 chars):');
+                        if (!reason || reason.trim().length < 3) return;
+                        closeLostMut.mutate(reason.trim());
+                      }}
+                      disabled={closeLostMut.isPending}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#4B5563] disabled:opacity-60"
                     >
                       <XCircle className="h-3.5 w-3.5" />
                       <span>Close Lost</span>

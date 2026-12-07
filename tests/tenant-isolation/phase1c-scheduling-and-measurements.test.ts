@@ -94,6 +94,24 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
 
     const statuses = [res1.statusCode, res2.statusCode].sort();
     expect(statuses).toEqual([201, 409]);
+
+    // Partially overlapping window (+30m..+90m) must also conflict (409)
+    const partialStart = new Date(new Date(start).getTime() + 30 * 60_000).toISOString();
+    const partialEnd = new Date(new Date(end).getTime() + 30 * 60_000).toISOString();
+    const partialRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/appointments',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        customerId,
+        siteId,
+        scheduledStart: partialStart,
+        scheduledEnd: partialEnd,
+        assignedSupervisorId: rameshStaffId,
+        confirmImmediately: true,
+      },
+    });
+    expect(partialRes.statusCode).toBe(409);
   });
 
   it('calculates 12 ft x 10 ft = 120 sq_ft on backend and handles idempotent offline sync', async () => {
@@ -175,5 +193,14 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
     expect(resyncRes.statusCode).toBe(200);
     expect(resyncRes.json().data.rooms).toHaveLength(1);
     expect(resyncRes.json().data.measurements).toHaveLength(1);
+
+    const persistedRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/inspections/${inspectionId}`,
+      headers: { authorization: `Bearer ${supToken}` },
+    });
+    expect(persistedRes.statusCode).toBe(200);
+    expect(persistedRes.json().data.rooms).toHaveLength(1);
+    expect(persistedRes.json().data.measurements).toHaveLength(1);
   });
 });

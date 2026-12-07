@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Prisma } from '@prisma/client';
+import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { authenticateRequest, requirePrincipal } from '../../app/middleware/authentication.js';
 import { assertPermission, hasPermission } from '../../foundation/authorization/policy.js';
@@ -10,9 +11,64 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { generateOpaqueToken, hashOpaqueToken } from '../../foundation/security/tokens.js';
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import { calculateQuotationTotals, type PricingLineInput } from '../pricing/pricing.engine.js';
+import {
+  convertArea,
+  convertLinear,
+  convertVolume,
+  type AreaUnit,
+  type LinearUnit,
+  type VolumeUnit,
+} from '../../shared-domain/units/units.js';
 import { PlaceholderWhatsAppGatewayAdapter } from '../whatsapp/whatsapp.placeholder.js';
 
 const whatsappGateway = new PlaceholderWhatsAppGatewayAdapter();
+const MAX_DECIMAL_14_2 = new Decimal('999999999999.99');
+
+function normDec(v: number | string): string {
+  return typeof v === 'number' ? String(v) : v.trim();
+}
+
+function assertTotalsWithinBounds(totals: {
+  subtotalAmount: string;
+  discountAmount: string;
+  taxAmount: string;
+  totalAmount: string;
+  lines: Array<{ lineSubtotalAmount: string; taxAmount: string; lineTotalAmount: string }>;
+}): void {
+  const check = (val: string, label: string) => {
+    const d = new Decimal(val);
+    if (!d.isFinite() || d.abs().gt(MAX_DECIMAL_14_2)) {
+      throw new ValidationError(`${label} exceeds DECIMAL(14,2) bounds`);
+    }
+  };
+  check(totals.subtotalAmount, 'subtotalAmount');
+  check(totals.discountAmount, 'discountAmount');
+  check(totals.taxAmount, 'taxAmount');
+  check(totals.totalAmount, 'totalAmount');
+  for (const l of totals.lines) {
+    check(l.lineSubtotalAmount, 'lineSubtotalAmount');
+    check(l.taxAmount, 'taxAmount');
+    check(l.lineTotalAmount, 'lineTotalAmount');
+  }
+}
+
+const AREA_UNITS = new Set<string>(['sq_ft', 'sq_m']);
+const VOL_UNITS = new Set<string>(['cu_ft', 'cu_m']);
+const LIN_UNITS = new Set<string>(['ft', 'm', 'inch']);
+
+function convertToBillingUnit(qty: string, fromUnit: string, billingUnit: string): { quantity: string; unit: string } {
+  if (fromUnit === billingUnit) return { quantity: qty, unit: fromUnit };
+  if (AREA_UNITS.has(fromUnit) && AREA_UNITS.has(billingUnit)) {
+    return { quantity: convertArea(qty, fromUnit as AreaUnit, billingUnit as AreaUnit), unit: billingUnit };
+  }
+  if (VOL_UNITS.has(fromUnit) && VOL_UNITS.has(billingUnit)) {
+    return { quantity: convertVolume(qty, fromUnit as VolumeUnit, billingUnit as VolumeUnit), unit: billingUnit };
+  }
+  if (LIN_UNITS.has(fromUnit) && LIN_UNITS.has(billingUnit)) {
+    return { quantity: convertLinear(qty, fromUnit as LinearUnit, billingUnit as LinearUnit), unit: billingUnit };
+  }
+  return { quantity: qty, unit: fromUnit };
+}
 
 function decimalInput(opts: { min?: number; max?: number; maxScale: number; label: string }) {
   return z
@@ -37,11 +93,11 @@ const lineInputSchema = z.object({
   serviceName: z.string().min(1).max(160),
   customerSpecification: z.string().max(1000).nullable().optional(),
   measurementId: z.string().uuid().nullable().optional(),
-  quantity: decimalInput({ min: 0.0001, maxScale: 4, label: 'quantity' }),
+  quantity: decimalInput({ min: 0.0001, max: 9999999999.9999, maxScale: 4, label: 'quantity' }),
   unit: z.string().min(1).max(24),
-  unitRate: decimalInput({ min: 0, maxScale: 2, label: 'unitRate' }).optional(),
+  unitRate: decimalInput({ min: 0, max: 9999999999.99, maxScale: 2, label: 'unitRate' }).optional(),
   rateOverrideReason: z.string().max(300).nullable().optional(),
-  lineDiscountAmount: decimalInput({ min: 0, maxScale: 2, label: 'lineDiscountAmount' }).optional(),
+  lineDiscountAmount: decimalInput({ min: 0, max: 9999999999.99, maxScale: 2, label: 'lineDiscountAmount' }).optional(),
   taxRatePercent: decimalInput({ min: 0, max: 100, maxScale: 2, label: 'taxRatePercent' }).optional(),
 });
 
@@ -167,6 +223,15 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
           });
           if (!insp) throw new NotFoundError('Inspection not found');
 
+          if (!hasPermission(principal, 'quotations.read_all')) {
+            const self = await tx.tenantUser.findUnique({
+              where: { tenantId_userId: { tenantId: principal.tenantId!, userId: principal.userId } },
+            });
+            if (!self || insp.inspectorTenantUserId !== self.id) {
+              throw new ForbiddenError('Access limited to inspections assigned to you');
+            }
+          }
+
           customerId = insp.customerId;
           siteId = insp.siteId;
           enquiryId = insp.appointment.enquiryId;
@@ -193,6 +258,10 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
                   ? measMap.get(sel.measurementId)
                   : insp.measurements.find((m) => m.roomId === sel.roomId);
 
+                const converted = meas
+                  ? convertToBillingUnit(meas.calculatedQuantity.toString(), meas.calculatedUnit, svc.billingUnit)
+                  : { quantity: '1', unit: svc.billingUnit };
+
                 pricingInputs.push({
                   sortOrder: idx + 1,
                   roomId: room?.id ?? null,
@@ -201,8 +270,8 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
                   serviceName: svc.name,
                   customerSpecification: svc.customerSpecification,
                   measurementId: meas?.id ?? null,
-                  quantity: meas ? meas.calculatedQuantity.toString() : '1',
-                  unit: meas ? meas.calculatedUnit : svc.billingUnit,
+                  quantity: converted.quantity,
+                  unit: converted.unit,
                   catalogUnitRate: svc.defaultRate.toString(),
                   unitRate: svc.defaultRate.toString(),
                   taxRatePercent: svc.taxRatePercent.toString(),
@@ -258,15 +327,51 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         }
 
         if (request.body.lines && request.body.lines.length > 0) {
-          const svcIds = request.body.lines.map((l) => l.serviceId).filter((x): x is string => Boolean(x));
-          const svcs = svcIds.length
-            ? await tx.service.findMany({ where: { id: { in: svcIds }, tenantId: principal.tenantId! } })
-            : [];
+          const svcIds = [...new Set(request.body.lines.map((l) => l.serviceId).filter((x): x is string => Boolean(x)))];
+          const roomIds = [...new Set(request.body.lines.map((l) => l.roomId).filter((x): x is string => Boolean(x)))];
+          const measIds = [...new Set(request.body.lines.map((l) => l.measurementId).filter((x): x is string => Boolean(x)))];
+          const [svcs, validRooms, validMeas] = await Promise.all([
+            svcIds.length ? tx.service.findMany({ where: { id: { in: svcIds }, tenantId: principal.tenantId! } }) : [],
+            roomIds.length
+              ? tx.inspectionRoom.findMany({
+                  where: {
+                    id: { in: roomIds },
+                    tenantId: principal.tenantId!,
+                    ...(request.body.inspectionId ? { inspectionId: request.body.inspectionId } : {}),
+                  },
+                  select: { id: true },
+                })
+              : [],
+            measIds.length
+              ? tx.measurement.findMany({
+                  where: {
+                    id: { in: measIds },
+                    tenantId: principal.tenantId!,
+                    ...(request.body.inspectionId ? { inspectionId: request.body.inspectionId } : {}),
+                  },
+                  select: { id: true, roomId: true },
+                })
+              : [],
+          ]);
           const svcMap = new Map(svcs.map((s) => [s.id, s]));
+          const validRoomSet = new Set(validRooms.map((rm) => rm.id));
+          const measRoomMap = new Map(validMeas.map((m) => [m.id, m.roomId]));
 
           request.body.lines.forEach((l, idx) => {
-            const svc = l.serviceId ? svcMap.get(l.serviceId) : null;
-            const catalogRate = svc ? svc.defaultRate.toString() : String(l.unitRate ?? '0');
+            if (l.serviceId && !svcMap.has(l.serviceId)) {
+              throw new ValidationError(`Invalid serviceId ${l.serviceId}`);
+            }
+            if (l.roomId && !validRoomSet.has(l.roomId)) {
+              throw new ValidationError(`Invalid roomId ${l.roomId}`);
+            }
+            if (l.measurementId && !measRoomMap.has(l.measurementId)) {
+              throw new ValidationError(`Invalid measurementId ${l.measurementId}`);
+            }
+            if (l.roomId && l.measurementId && measRoomMap.get(l.measurementId) !== l.roomId) {
+              throw new ValidationError(`measurementId ${l.measurementId} does not belong to roomId ${l.roomId}`);
+            }
+            const svc = l.serviceId ? svcMap.get(l.serviceId)! : null;
+            const catalogRate = svc ? svc.defaultRate.toString() : normDec(l.unitRate ?? '0');
             pricingInputs.push({
               sortOrder: idx + 1,
               roomId: l.roomId ?? null,
@@ -275,25 +380,30 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
               serviceName: svc?.name ?? l.serviceName,
               customerSpecification: l.customerSpecification ?? svc?.customerSpecification ?? null,
               measurementId: l.measurementId ?? null,
-              quantity: l.quantity,
+              quantity: normDec(l.quantity),
               unit: l.unit,
               catalogUnitRate: catalogRate,
-              unitRate: l.unitRate ?? catalogRate,
+              unitRate: l.unitRate !== undefined ? normDec(l.unitRate) : catalogRate,
               rateOverrideReason: l.rateOverrideReason ?? null,
-              lineDiscountAmount: l.lineDiscountAmount ?? '0',
-              taxRatePercent: l.taxRatePercent ?? svc?.taxRatePercent.toString() ?? settings?.defaultTaxRatePercent.toString() ?? '18.00',
+              lineDiscountAmount: l.lineDiscountAmount !== undefined ? normDec(l.lineDiscountAmount) : '0',
+              taxRatePercent:
+                l.taxRatePercent !== undefined
+                  ? normDec(l.taxRatePercent)
+                  : (svc?.taxRatePercent.toString() ?? settings?.defaultTaxRatePercent.toString() ?? '18.00'),
             });
           });
         }
 
         const totals = calculateQuotationTotals({
           lines: pricingInputs,
-          documentDiscountPercent: request.body.discountPercent,
+          documentDiscountPercent:
+            request.body.discountPercent !== undefined ? normDec(request.body.discountPercent) : '0',
           isSupervisor,
           canApproveExceptions,
           supervisorCanEditRates: settings?.supervisorCanEditRates ?? false,
           supervisorMaxDiscountPct: settings?.supervisorMaxDiscountPct.toString() ?? '0',
         });
+        assertTotalsWithinBounds(totals);
 
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${principal.tenantId!}:quotation_number`}))`;
         const count = await tx.quotation.count({ where: { tenantId: principal.tenantId! } });
@@ -452,6 +562,8 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         params: z.object({ quotationId: z.string().uuid() }),
         body: z.object({
           discountPercent: decimalInput({ min: 0, max: 100, maxScale: 2, label: 'discountPercent' }).optional(),
+          validUntil: z.string().datetime().nullable().optional(),
+          validDays: z.number().int().min(1).max(365).optional(),
           termsAndConditions: z.string().max(2000).optional(),
           inspectionSummaryText: z.string().max(1000).optional(),
           lines: z.array(lineInputSchema).min(1),
@@ -491,15 +603,51 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         }
 
         const settings = await tx.tenantSettings.findUnique({ where: { tenantId: principal.tenantId! } });
-        const svcIds = request.body.lines.map((l) => l.serviceId).filter((x): x is string => Boolean(x));
-        const svcs = svcIds.length
-          ? await tx.service.findMany({ where: { id: { in: svcIds }, tenantId: principal.tenantId! } })
-          : [];
+        const svcIds = [...new Set(request.body.lines.map((l) => l.serviceId).filter((x): x is string => Boolean(x)))];
+        const roomIds = [...new Set(request.body.lines.map((l) => l.roomId).filter((x): x is string => Boolean(x)))];
+        const measIds = [...new Set(request.body.lines.map((l) => l.measurementId).filter((x): x is string => Boolean(x)))];
+        const [svcs, validRooms, validMeas] = await Promise.all([
+          svcIds.length ? tx.service.findMany({ where: { id: { in: svcIds }, tenantId: principal.tenantId! } }) : [],
+          roomIds.length
+            ? tx.inspectionRoom.findMany({
+                where: {
+                  id: { in: roomIds },
+                  tenantId: principal.tenantId!,
+                  ...(quote.inspectionId ? { inspectionId: quote.inspectionId } : {}),
+                },
+                select: { id: true },
+              })
+            : [],
+          measIds.length
+            ? tx.measurement.findMany({
+                where: {
+                  id: { in: measIds },
+                  tenantId: principal.tenantId!,
+                  ...(quote.inspectionId ? { inspectionId: quote.inspectionId } : {}),
+                },
+                select: { id: true, roomId: true },
+              })
+            : [],
+        ]);
         const svcMap = new Map(svcs.map((s) => [s.id, s]));
+        const validRoomSet = new Set(validRooms.map((rm) => rm.id));
+        const measRoomMap = new Map(validMeas.map((m) => [m.id, m.roomId]));
 
         const pricingInputs: PricingLineInput[] = request.body.lines.map((l, idx) => {
-          const svc = l.serviceId ? svcMap.get(l.serviceId) : null;
-          const catalogRate = svc ? svc.defaultRate.toString() : String(l.unitRate ?? '0');
+          if (l.serviceId && !svcMap.has(l.serviceId)) {
+            throw new ValidationError(`Invalid serviceId ${l.serviceId}`);
+          }
+          if (l.roomId && !validRoomSet.has(l.roomId)) {
+            throw new ValidationError(`Invalid roomId ${l.roomId}`);
+          }
+          if (l.measurementId && !measRoomMap.has(l.measurementId)) {
+            throw new ValidationError(`Invalid measurementId ${l.measurementId}`);
+          }
+          if (l.roomId && l.measurementId && measRoomMap.get(l.measurementId) !== l.roomId) {
+            throw new ValidationError(`measurementId ${l.measurementId} does not belong to roomId ${l.roomId}`);
+          }
+          const svc = l.serviceId ? svcMap.get(l.serviceId)! : null;
+          const catalogRate = svc ? svc.defaultRate.toString() : normDec(l.unitRate ?? '0');
           return {
             sortOrder: idx + 1,
             roomId: l.roomId ?? null,
@@ -508,28 +656,40 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
             serviceName: svc?.name ?? l.serviceName,
             customerSpecification: l.customerSpecification ?? svc?.customerSpecification ?? null,
             measurementId: l.measurementId ?? null,
-            quantity: l.quantity,
+            quantity: normDec(l.quantity),
             unit: l.unit,
             catalogUnitRate: catalogRate,
-            unitRate: l.unitRate ?? catalogRate,
+            unitRate: l.unitRate !== undefined ? normDec(l.unitRate) : catalogRate,
             rateOverrideReason: l.rateOverrideReason ?? null,
-            lineDiscountAmount: l.lineDiscountAmount ?? '0',
+            lineDiscountAmount: l.lineDiscountAmount !== undefined ? normDec(l.lineDiscountAmount) : '0',
             taxRatePercent:
-              l.taxRatePercent ??
-              svc?.taxRatePercent.toString() ??
-              settings?.defaultTaxRatePercent.toString() ??
-              '18.00',
+              l.taxRatePercent !== undefined
+                ? normDec(l.taxRatePercent)
+                : (svc?.taxRatePercent.toString() ?? settings?.defaultTaxRatePercent.toString() ?? '18.00'),
           };
         });
 
         const totals = calculateQuotationTotals({
           lines: pricingInputs,
-          documentDiscountPercent: request.body.discountPercent ?? activeVersion.discountPercent.toString(),
+          documentDiscountPercent:
+            request.body.discountPercent !== undefined
+              ? normDec(request.body.discountPercent)
+              : activeVersion.discountPercent.toString(),
           isSupervisor,
           canApproveExceptions,
           supervisorCanEditRates: settings?.supervisorCanEditRates ?? false,
           supervisorMaxDiscountPct: settings?.supervisorMaxDiscountPct.toString() ?? '0',
         });
+        assertTotalsWithinBounds(totals);
+
+        const nextValidUntil =
+          request.body.validUntil !== undefined
+            ? request.body.validUntil
+              ? new Date(request.body.validUntil)
+              : null
+            : request.body.validDays !== undefined
+              ? new Date(Date.now() + request.body.validDays * 24 * 3600_000)
+              : undefined;
 
         await tx.quotationLine.deleteMany({ where: { quotationVersionId: activeVersion.id } });
 
@@ -545,6 +705,7 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
             taxAmount: totals.taxAmount,
             totalAmount: totals.totalAmount,
             requiresInternalApproval: totals.requiresInternalApproval,
+            ...(nextValidUntil !== undefined ? { validUntil: nextValidUntil } : {}),
             ...(request.body.termsAndConditions !== undefined
               ? { termsAndConditions: request.body.termsAndConditions }
               : {}),
@@ -607,6 +768,7 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
       assertPermission(principal, 'quotations.approve_exception');
 
       const updated = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM quotations WHERE id = ${request.params.quotationId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const quote = await tx.quotation.findFirst({
           where: { id: request.params.quotationId, tenantId: principal.tenantId! },
           include: { versions: { orderBy: { versionNumber: 'desc' }, take: 1 } },

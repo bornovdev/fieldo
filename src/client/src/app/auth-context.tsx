@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, apiRequest, bumpAuthGeneration, getAuthGeneration, setAccessToken } from '@/api/client';
 
@@ -46,6 +46,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
+  const logoutPromiseRef = useRef<Promise<void> | null>(null);
   const [state, setState] = useState<AuthState>({
     user: null,
     activeTenant: null,
@@ -121,12 +122,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    await apiRequest('/auth/logout', { method: 'POST', skipAuthRetry: true });
-    bumpAuthGeneration();
-    await queryClient.cancelQueries();
-    queryClient.clear();
-    setAccessToken(null);
-    setState({ user: null, activeTenant: null, permissions: [], loading: false, sessionError: null });
+    if (logoutPromiseRef.current) {
+      return logoutPromiseRef.current;
+    }
+    const promise = (async () => {
+      try {
+        await apiRequest('/auth/logout', { method: 'POST', skipAuthRetry: true });
+      } catch {
+        // Always clear local session state even if network logout fails
+      } finally {
+        bumpAuthGeneration();
+        await queryClient.cancelQueries();
+        queryClient.clear();
+        setAccessToken(null);
+        setState({ user: null, activeTenant: null, permissions: [], loading: false, sessionError: null });
+        logoutPromiseRef.current = null;
+      }
+    })();
+    logoutPromiseRef.current = promise;
+    return promise;
   }, [queryClient]);
 
   const hasPermission = useCallback(

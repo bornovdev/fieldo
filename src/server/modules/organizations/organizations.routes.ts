@@ -54,11 +54,19 @@ export async function registerOrganizationRoutes(app: FastifyInstance): Promise<
           address: z.string().max(500).nullable().optional(),
           taxIdLabel: z.string().max(32).optional(),
           taxIdValue: z.string().max(64).nullable().optional(),
-          defaultTaxRatePercent: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+          defaultTaxRatePercent: z
+            .string()
+            .regex(/^\d{1,3}(\.\d{1,2})?$/)
+            .refine((v) => Number(v) <= 100, 'defaultTaxRatePercent cannot exceed 100')
+            .optional(),
           slotDurationMinutes: z.number().int().min(15).max(480).optional(),
           bufferMinutes: z.number().int().min(0).max(240).optional(),
           supervisorCanEditRates: z.boolean().optional(),
-          supervisorMaxDiscountPct: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+          supervisorMaxDiscountPct: z
+            .string()
+            .regex(/^\d{1,3}(\.\d{1,2})?$/)
+            .refine((v) => Number(v) <= 100, 'supervisorMaxDiscountPct cannot exceed 100')
+            .optional(),
           supervisorCanRecordPayment: z.boolean().optional(),
           quotationValidityDays: z.number().int().min(1).max(365).optional(),
           workingHoursJson: z.record(z.unknown()).optional(),

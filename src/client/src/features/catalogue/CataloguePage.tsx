@@ -297,9 +297,12 @@ export function CataloguePage() {
           <div className="flex justify-end">
             <button
               type="submit"
-              className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+              disabled={updateRateMut.isPending}
+              className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
             >
-              Publish v{rateEditService.currentPriceVersion + 1}
+              {updateRateMut.isPending
+                ? 'Publishing...'
+                : `Publish v${rateEditService.currentPriceVersion + 1}`}
             </button>
           </div>
         </form>

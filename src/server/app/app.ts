@@ -61,6 +61,11 @@ export async function buildApp(): Promise<FastifyInstance> {
             scheme: 'bearer',
             bearerFormat: 'JWT',
           },
+          refreshCookieAuth: {
+            type: 'apiKey',
+            in: 'cookie',
+            name: 'fieldo_refresh_token',
+          },
         },
       },
     },
@@ -83,9 +88,31 @@ export async function buildApp(): Promise<FastifyInstance> {
         }
         return obj;
       };
+      const normalized = normalizeSchema(transformed.schema) as Record<string, unknown>;
+      const produces = (args.schema as { produces?: string[] } | undefined)?.produces;
+      const resp = normalized?.response as Record<string, unknown> | undefined;
+      if (produces && resp && resp['200'] && typeof resp['200'] === 'object') {
+        const r200 = resp['200'] as Record<string, unknown>;
+        if (produces.length === 1 && produces[0] === 'text/html') {
+          resp['200'] = {
+            description: (r200.description as string | undefined) ?? 'Printable HTML document',
+            content: { 'text/html': { schema: { type: 'string' } } },
+          };
+        } else if (produces.includes('text/csv') && Array.isArray(r200.anyOf)) {
+          const jsonSchema = r200.anyOf.find((s: Record<string, unknown>) => s.type === 'object');
+          const csvSchema = r200.anyOf.find((s: Record<string, unknown>) => s.type === 'string') ?? { type: 'string' };
+          resp['200'] = {
+            description: 'Report payload as JSON or CSV depending on format query parameter',
+            content: {
+              ...(jsonSchema ? { 'application/json': { schema: jsonSchema } } : {}),
+              'text/csv': { schema: csvSchema },
+            },
+          };
+        }
+      }
       return {
         ...transformed,
-        schema: normalizeSchema(transformed.schema) as typeof transformed.schema,
+        schema: normalized as typeof transformed.schema,
       };
     },
   });

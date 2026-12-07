@@ -27,8 +27,9 @@ END $$;
 
 GRANT USAGE ON SCHEMA public TO fieldo_tenant_user;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM fieldo_tenant_user;
-GRANT SELECT ON tenants, roles, permissions, role_permissions, users TO fieldo_tenant_user;
-GRANT INSERT ON audit_logs TO fieldo_tenant_user;
+GRANT SELECT ON tenants, roles, permissions, role_permissions TO fieldo_tenant_user;
+GRANT SELECT (id, email, full_name, phone, is_active, platform_role, created_at, updated_at) ON users TO fieldo_tenant_user;
+GRANT SELECT, INSERT ON audit_logs TO fieldo_tenant_user;
 -- Note: If the runtime DATABASE_URL role differs from the migration/RLS admin role,
 -- also execute: GRANT fieldo_tenant_user TO <runtime_db_user>;
 GRANT fieldo_tenant_user TO CURRENT_USER;
@@ -81,19 +82,19 @@ BEGIN
     'feedback'
   ]
   LOOP
-    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I TO fieldo_tenant_user', tbl);
-    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', tbl);
-    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', tbl);
-    EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_policy ON %I', tbl);
-    EXECUTE format(
-      'CREATE POLICY tenant_isolation_policy ON %I USING (
-        current_setting(''app.bypass_rls'', true) = ''true''
-        OR tenant_id::text = current_setting(''app.current_tenant_id'', true)
-      ) WITH CHECK (
-        current_setting(''app.bypass_rls'', true) = ''true''
-        OR tenant_id::text = current_setting(''app.current_tenant_id'', true)
-      )',
-      tbl
-    );
+    IF to_regclass(format('public.%I', tbl)) IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I TO fieldo_tenant_user', tbl);
+      EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', tbl);
+      EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', tbl);
+      EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_policy ON %I', tbl);
+      EXECUTE format(
+        'CREATE POLICY tenant_isolation_policy ON %I USING (
+          tenant_id::text = current_setting(''app.current_tenant_id'', true)
+        ) WITH CHECK (
+          tenant_id::text = current_setting(''app.current_tenant_id'', true)
+        )',
+        tbl
+      );
+    END IF;
   END LOOP;
 END $$;

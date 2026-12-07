@@ -13,8 +13,11 @@ describe('Phase 1A Auth, RBAC & Tenant Isolation', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await prisma.$disconnect();
+    try {
+      await app.close();
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   it('enforces RBAC: Owner accesses /staff and /audit-logs while Supervisor is blocked (403)', async () => {
@@ -88,7 +91,16 @@ describe('Phase 1A Auth, RBAC & Tenant Isolation', () => {
     });
     expect(refreshRes.statusCode).toBe(200);
     const refresh2 = refreshRes.json().data.refreshToken as string;
+    const rotatedAccess = refreshRes.json().data.accessToken as string;
     expect(refresh2).not.toBe(refresh1);
+
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/me',
+      headers: { authorization: `Bearer ${rotatedAccess}` },
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().data.user.email).toBe('ramesh@sparklecare.local');
 
     // Reusing refresh1 must fail and revoke refresh2's family
     const reuseRes = await app.inject({
@@ -116,6 +128,13 @@ describe('Phase 1A Auth, RBAC & Tenant Isolation', () => {
 
     const rowsAsB = await withTenantDb(fakeTenantBId, (tx) => tx.tenantSettings.findMany());
     expect(rowsAsB.length).toBe(0);
+
+    const otherTenant = await prisma.tenant.findFirst({ where: { id: { not: tenantA.id } } });
+    if (otherTenant) {
+      const rowsAsOther = await withTenantDb(otherTenant.id, (tx) => tx.tenantSettings.findMany());
+      expect(rowsAsOther.every((r) => r.tenantId === otherTenant.id)).toBe(true);
+      expect(rowsAsOther.some((r) => r.tenantId === tenantA.id)).toBe(false);
+    }
   });
 
   it('allows PLATFORM_ADMIN to inspect tenant usage and billing rules', async () => {

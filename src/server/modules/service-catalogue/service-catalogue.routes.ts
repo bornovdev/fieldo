@@ -152,9 +152,16 @@ export async function registerServiceCatalogueRoutes(app: FastifyInstance): Prom
           billingUnit: z.string().min(1).max(24),
           pricingScope: z.enum(['PER_ROOM', 'PER_SITE', 'PER_ITEM']).default('PER_ROOM'),
           measurementMandatory: z.boolean().default(true),
-          defaultRate: z.string().regex(/^\d+(\.\d{1,2})?$/),
-          taxRatePercent: z.string().regex(/^\d+(\.\d{1,2})?$/).default('18.00'),
-          estimatedDurationMinutes: z.number().int().positive().nullable().optional(),
+          defaultRate: z
+            .string()
+            .regex(/^\d{1,10}(\.\d{1,2})?$/)
+            .refine((v) => Number(v) <= 9999999999.99, 'defaultRate exceeds DECIMAL(12,2) bounds'),
+          taxRatePercent: z
+            .string()
+            .regex(/^\d{1,3}(\.\d{1,2})?$/)
+            .refine((v) => Number(v) <= 100, 'taxRatePercent cannot exceed 100')
+            .default('18.00'),
+          estimatedDurationMinutes: z.number().int().positive().max(2147483647).nullable().optional(),
           checklistTemplateId: z.string().uuid().nullable().optional(),
         }),
       },
@@ -248,8 +255,16 @@ export async function registerServiceCatalogueRoutes(app: FastifyInstance): Prom
           name: z.string().trim().min(2).max(160).optional(),
           description: z.string().max(600).nullable().optional(),
           customerSpecification: z.string().max(1000).nullable().optional(),
-          defaultRate: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
-          taxRatePercent: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+          defaultRate: z
+            .string()
+            .regex(/^\d{1,10}(\.\d{1,2})?$/)
+            .refine((v) => Number(v) <= 9999999999.99, 'defaultRate exceeds DECIMAL(12,2) bounds')
+            .optional(),
+          taxRatePercent: z
+            .string()
+            .regex(/^\d{1,3}(\.\d{1,2})?$/)
+            .refine((v) => Number(v) <= 100, 'taxRatePercent cannot exceed 100')
+            .optional(),
           isActive: z.boolean().optional(),
           rateChangeReason: z.string().max(250).optional(),
         }),

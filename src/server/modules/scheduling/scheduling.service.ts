@@ -1,5 +1,25 @@
 import type { Prisma } from '@prisma/client';
-import { ConflictError } from '../../foundation/errors/app-error.js';
+import { ConflictError, NotFoundError } from '../../foundation/errors/app-error.js';
+
+export async function assertEligibleSupervisor(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  supervisorId: string,
+) {
+  const sup = await tx.tenantUser.findFirst({
+    where: {
+      id: supervisorId,
+      tenantId,
+      isActive: true,
+      role: { code: 'SUPERVISOR' },
+      user: { isActive: true },
+    },
+  });
+  if (!sup) {
+    throw new NotFoundError('Active supervisor not found in tenant');
+  }
+  return sup;
+}
 
 /**
  * Acquires a transaction-scoped advisory lock on a supervisor's UUID so concurrent
@@ -9,7 +29,8 @@ export async function lockSupervisorSchedule(
   tx: Prisma.TransactionClient,
   supervisorTenantUserId: string,
 ): Promise<void> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${supervisorTenantUserId}))`;
+  const canonicalId = supervisorTenantUserId.trim().toLowerCase();
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${canonicalId}))`;
 }
 
 /**

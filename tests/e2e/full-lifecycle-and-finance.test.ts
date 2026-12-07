@@ -52,32 +52,35 @@ describe('Phase 1E End-to-End Execution, Partial Idempotent Payments, Receipts, 
   });
 
   afterAll(async () => {
-    if (cleanupInvoiceId) {
-      await prisma.receipt.deleteMany({ where: { invoiceId: cleanupInvoiceId } }).catch(() => undefined);
-      await prisma.payment.deleteMany({ where: { invoiceId: cleanupInvoiceId } }).catch(() => undefined);
-      await prisma.invoice.delete({ where: { id: cleanupInvoiceId } }).catch(() => undefined);
+    try {
+      if (cleanupInvoiceId) {
+        await prisma.receipt.deleteMany({ where: { invoiceId: cleanupInvoiceId } }).catch(() => undefined);
+        await prisma.payment.deleteMany({ where: { invoiceId: cleanupInvoiceId } }).catch(() => undefined);
+        await prisma.invoice.delete({ where: { id: cleanupInvoiceId } }).catch(() => undefined);
+      }
+      if (cleanupJobId) {
+        await prisma.feedback.deleteMany({ where: { jobId: cleanupJobId } }).catch(() => undefined);
+        await prisma.serviceJob.delete({ where: { id: cleanupJobId } }).catch(() => undefined);
+      }
+      if (cleanupBookingId) {
+        await prisma.serviceBooking.delete({ where: { id: cleanupBookingId } }).catch(() => undefined);
+      }
+      if (cleanupQuotationId) {
+        await prisma.quotation.delete({ where: { id: cleanupQuotationId } }).catch(() => undefined);
+      }
+      if (cleanupInspectionId) {
+        await prisma.inspection.delete({ where: { id: cleanupInspectionId } }).catch(() => undefined);
+      }
+      if (cleanupAppointmentId) {
+        await prisma.appointment.delete({ where: { id: cleanupAppointmentId } }).catch(() => undefined);
+      }
+      if (cleanupCustomerId) {
+        await prisma.customer.delete({ where: { id: cleanupCustomerId } }).catch(() => undefined);
+      }
+    } finally {
+      await app.close();
+      await prisma.$disconnect();
     }
-    if (cleanupJobId) {
-      await prisma.feedback.deleteMany({ where: { jobId: cleanupJobId } }).catch(() => undefined);
-      await prisma.serviceJob.delete({ where: { id: cleanupJobId } }).catch(() => undefined);
-    }
-    if (cleanupBookingId) {
-      await prisma.serviceBooking.delete({ where: { id: cleanupBookingId } }).catch(() => undefined);
-    }
-    if (cleanupQuotationId) {
-      await prisma.quotation.delete({ where: { id: cleanupQuotationId } }).catch(() => undefined);
-    }
-    if (cleanupInspectionId) {
-      await prisma.inspection.delete({ where: { id: cleanupInspectionId } }).catch(() => undefined);
-    }
-    if (cleanupAppointmentId) {
-      await prisma.appointment.delete({ where: { id: cleanupAppointmentId } }).catch(() => undefined);
-    }
-    if (cleanupCustomerId) {
-      await prisma.customer.delete({ where: { id: cleanupCustomerId } }).catch(() => undefined);
-    }
-    await app.close();
-    await prisma.$disconnect();
   });
 
   it(

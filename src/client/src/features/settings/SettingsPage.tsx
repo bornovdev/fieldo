@@ -62,7 +62,7 @@ interface AuditLogItem {
 }
 
 export function SettingsPage() {
-  const { hasPermission } = useAuth();
+  const { activeTenant, hasPermission } = useAuth();
   const canWrite = hasPermission('tenant.settings.write');
   const canSeeAudit = hasPermission('audit.read');
   const canSeePlatformBills = hasPermission('tenant.platform_billing.read');
@@ -72,6 +72,12 @@ export function SettingsPage() {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFormDirty, setIsFormDirty] = useState(false);
+
+  useEffect(() => {
+    setIsFormDirty(false);
+    setSavedNotice(null);
+    setErrorMsg(null);
+  }, [activeTenant?.id]);
 
   const profileQuery = useQuery({
     queryKey: ['tenant-profile'],
@@ -131,9 +137,12 @@ export function SettingsPage() {
 
   const updateMutation = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
-      apiRequest('/tenant/settings', { method: 'PATCH', body }),
-    onSuccess: () => {
+      apiRequest<TenantProfileResponse['settings']>('/tenant/settings', { method: 'PATCH', body }),
+    onSuccess: (updatedSettings) => {
       setIsFormDirty(false);
+      qc.setQueryData<TenantProfileResponse>(['tenant-profile'], (prev) =>
+        prev ? { ...prev, settings: updatedSettings } : prev,
+      );
       void qc.invalidateQueries({ queryKey: ['tenant-profile'] });
       setSavedNotice('Settings saved');
       setErrorMsg(null);
@@ -147,19 +156,43 @@ export function SettingsPage() {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!profileQuery.isSuccess || updateMutation.isPending) return;
-    updateMutation.mutate({
-      businessDisplayName: form.businessDisplayName,
-      supportPhone: form.supportPhone || null,
-      supportEmail: form.supportEmail || null,
-      address: form.address || null,
-      taxIdValue: form.taxIdValue || null,
-      defaultTaxRatePercent: form.defaultTaxRatePercent,
-      slotDurationMinutes: Number(form.slotDurationMinutes),
-      bufferMinutes: Number(form.bufferMinutes),
-      supervisorCanEditRates: form.supervisorCanEditRates,
-      supervisorMaxDiscountPct: form.supervisorMaxDiscountPct,
-      supervisorCanRecordPayment: form.supervisorCanRecordPayment,
-    });
+    const prev = profileQuery.data?.settings;
+    const payload: Record<string, unknown> = {};
+    if (!prev || form.businessDisplayName !== prev.businessDisplayName) {
+      payload.businessDisplayName = form.businessDisplayName;
+    }
+    if (!prev || (form.supportPhone || null) !== prev.supportPhone) {
+      payload.supportPhone = form.supportPhone || null;
+    }
+    if (!prev || (form.supportEmail || null) !== prev.supportEmail) {
+      payload.supportEmail = form.supportEmail || null;
+    }
+    if (!prev || (form.address || null) !== prev.address) {
+      payload.address = form.address || null;
+    }
+    if (!prev || (form.taxIdValue || null) !== prev.taxIdValue) {
+      payload.taxIdValue = form.taxIdValue || null;
+    }
+    if (!prev || form.defaultTaxRatePercent !== prev.defaultTaxRatePercent) {
+      payload.defaultTaxRatePercent = form.defaultTaxRatePercent;
+    }
+    if (!prev || Number(form.slotDurationMinutes) !== prev.slotDurationMinutes) {
+      payload.slotDurationMinutes = Number(form.slotDurationMinutes);
+    }
+    if (!prev || Number(form.bufferMinutes) !== prev.bufferMinutes) {
+      payload.bufferMinutes = Number(form.bufferMinutes);
+    }
+    if (!prev || form.supervisorCanEditRates !== prev.supervisorCanEditRates) {
+      payload.supervisorCanEditRates = form.supervisorCanEditRates;
+    }
+    if (!prev || form.supervisorMaxDiscountPct !== prev.supervisorMaxDiscountPct) {
+      payload.supervisorMaxDiscountPct = form.supervisorMaxDiscountPct;
+    }
+    if (!prev || form.supervisorCanRecordPayment !== prev.supervisorCanRecordPayment) {
+      payload.supervisorCanRecordPayment = form.supervisorCanRecordPayment;
+    }
+    if (Object.keys(payload).length === 0) return;
+    updateMutation.mutate(payload);
   };
 
   return (
@@ -353,6 +386,11 @@ export function SettingsPage() {
       )}
 
       {tab === 'whatsapp' && (
+        waQuery.isLoading ? (
+          <div className="snap-card p-6 text-sm text-[#6B7280]">Loading WhatsApp status...</div>
+        ) : waQuery.isError && !waQuery.data ? (
+          <div className="snap-card p-6 text-sm text-[#DC2626]">Failed to load WhatsApp integration status.</div>
+        ) : (
         <div className="snap-card space-y-4 p-6">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -399,6 +437,7 @@ export function SettingsPage() {
             </div>
           )}
         </div>
+        )
       )}
 
       {tab === 'billing' && (
@@ -409,7 +448,11 @@ export function SettingsPage() {
               Read-only record of Fieldo platform invoices issued to your organization.
             </p>
           </div>
-          {(billsQuery.data ?? []).length === 0 ? (
+          {billsQuery.isLoading ? (
+            <div className="p-6 text-sm text-[#6B7280]">Loading platform invoices...</div>
+          ) : billsQuery.isError && !billsQuery.data ? (
+            <div className="p-6 text-sm text-[#DC2626]">Failed to load platform invoices.</div>
+          ) : (billsQuery.data ?? []).length === 0 ? (
             <div className="p-6 text-sm text-[#6B7280]">No platform invoices issued yet.</div>
           ) : (
             <div className="overflow-x-auto">
@@ -456,6 +499,11 @@ export function SettingsPage() {
           <div className="border-b border-[#EEF0F4] px-5 py-4">
             <h2 className="text-base font-bold text-[#111827]">Recent Audit Events</h2>
           </div>
+          {auditQuery.isLoading ? (
+            <div className="p-6 text-sm text-[#6B7280]">Loading audit logs...</div>
+          ) : auditQuery.isError && !auditQuery.data ? (
+            <div className="p-6 text-sm text-[#DC2626]">Failed to load audit logs.</div>
+          ) : (
           <div className="divide-y divide-[#EEF0F4]">
             {(auditQuery.data ?? []).map((log) => (
               <div key={log.id} className="flex items-center justify-between px-5 py-3 text-xs">
@@ -467,6 +515,7 @@ export function SettingsPage() {
               </div>
             ))}
           </div>
+          )}
         </div>
       )}
     </div>

@@ -106,7 +106,9 @@ export function InspectionsPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['inspections'] });
       void qc.invalidateQueries({ queryKey: ['inspection', activeInspectionId] });
+      setErrorMsg(null);
     },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to duplicate room'),
   });
 
   const saveMeasurementMut = useMutation({
@@ -158,7 +160,9 @@ export function InspectionsPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['inspections'] });
       void qc.invalidateQueries({ queryKey: ['inspection', activeInspectionId] });
+      setErrorMsg(null);
     },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to approve inspection'),
   });
 
   // Live instant display calculation while typing (backend recomputes authoritatively on save)
@@ -199,7 +203,19 @@ export function InspectionsPage() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setSearchParams({ id: item.id })}
+              onClick={() => {
+                if (item.id !== activeInspectionId) {
+                  setActiveRoomId('');
+                  setLength('');
+                  setBreadth('');
+                  setHeight('');
+                  setCount('');
+                  setDirectValue('');
+                  setLabel('');
+                  setErrorMsg(null);
+                }
+                setSearchParams({ id: item.id });
+              }}
               className={`snap-card w-full p-4 text-left transition ${
                 activeInspectionId === item.id
                   ? 'border-l-4 border-l-[#83502D] bg-[#FCF9F6]'
@@ -501,6 +517,17 @@ export function InspectionsPage() {
                   </div>
                 ))}
               </div>
+            </div>
+          ) : detailQuery.isError && activeInspectionId ? (
+            <div className="snap-card flex flex-col items-center gap-3 p-8 text-center">
+              <p className="text-sm font-medium text-[#DC2626]">Failed to load inspection details.</p>
+              <button
+                type="button"
+                onClick={() => void detailQuery.refetch()}
+                className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6D4123]"
+              >
+                Retry
+              </button>
             </div>
           ) : (
             <div className="snap-card p-8 text-center text-sm text-[#6B7280]">

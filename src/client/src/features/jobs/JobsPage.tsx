@@ -282,9 +282,10 @@ export function JobsPage() {
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+                  disabled={confirmDateMut.isPending}
+                  className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
                 >
-                  Confirm &amp; Schedule Job
+                  {confirmDateMut.isPending ? 'Scheduling...' : 'Confirm & Schedule Job'}
                 </button>
               </div>
             </form>
@@ -325,6 +326,18 @@ export function JobsPage() {
                 )}
               </div>
             ))}
+            {bookingsQuery.isError && !bookingsQuery.data && (
+              <div className="snap-card flex flex-col items-center gap-3 p-6 text-center">
+                <p className="text-sm font-medium text-[#DC2626]">Failed to load service bookings.</p>
+                <button
+                  type="button"
+                  onClick={() => void bookingsQuery.refetch()}
+                  className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6D4123]"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -527,9 +540,10 @@ export function JobsPage() {
                       />
                       <button
                         type="submit"
-                        className="rounded-lg bg-[#83502D] px-3 py-1.5 text-xs font-semibold text-white"
+                        disabled={addOnMut.isPending}
+                        className="rounded-lg bg-[#83502D] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
                       >
-                        Save Add-On
+                        {addOnMut.isPending ? 'Saving...' : 'Save Add-On'}
                       </button>
                     </form>
                   )}

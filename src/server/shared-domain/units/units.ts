@@ -32,7 +32,7 @@ const TO_CU_METERS: Record<VolumeUnit, Decimal> = {
 
 export function convertLinear(value: string | number, from: LinearUnit, to: LinearUnit): string {
   const v = new Decimal(value);
-  if (v.isNegative()) throw new Error('Dimension must be non-negative');
+  if (!v.isFinite() || v.isNegative()) throw new Error('Dimension must be finite and non-negative');
   if (from === to) return v.toDecimalPlaces(4).toString();
   const meters = v.times(TO_METERS[from]);
   return meters.dividedBy(TO_METERS[to]).toDecimalPlaces(4).toString();
@@ -40,7 +40,7 @@ export function convertLinear(value: string | number, from: LinearUnit, to: Line
 
 export function convertArea(value: string | number, from: AreaUnit, to: AreaUnit): string {
   const v = new Decimal(value);
-  if (v.isNegative()) throw new Error('Area must be non-negative');
+  if (!v.isFinite() || v.isNegative()) throw new Error('Area must be finite and non-negative');
   if (from === to) return v.toDecimalPlaces(4).toString();
   const sqm = v.times(TO_SQ_METERS[from]);
   return sqm.dividedBy(TO_SQ_METERS[to]).toDecimalPlaces(4).toString();
@@ -48,7 +48,7 @@ export function convertArea(value: string | number, from: AreaUnit, to: AreaUnit
 
 export function convertVolume(value: string | number, from: VolumeUnit, to: VolumeUnit): string {
   const v = new Decimal(value);
-  if (v.isNegative()) throw new Error('Volume must be non-negative');
+  if (!v.isFinite() || v.isNegative()) throw new Error('Volume must be finite and non-negative');
   if (from === to) return v.toDecimalPlaces(4).toString();
   const cum = v.times(TO_CU_METERS[from]);
   return cum.dividedBy(TO_CU_METERS[to]).toDecimalPlaces(4).toString();

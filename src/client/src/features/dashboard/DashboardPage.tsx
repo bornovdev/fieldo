@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -9,11 +9,11 @@ import {
   Clock,
   FilePlus2,
   FileText,
-  IndianRupee,
   MapPin,
   Receipt,
   ShieldCheck,
   UserPlus,
+  Wallet,
 } from 'lucide-react';
 import { apiRequest } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
@@ -195,9 +195,13 @@ export function DashboardPage() {
             onClick={() => navigate('/quotations')}
           />
           <KpiCard
-            icon={IndianRupee}
+            icon={Wallet}
             tone="purple"
-            value={`${activeTenant?.currency === 'INR' ? '₹' : ''}${summary?.pendingPaymentsTotal ?? '0.00'}`}
+            value={
+              summary?.pendingPaymentsTotal === null || summary?.pendingPaymentsTotal === undefined
+                ? '—'
+                : `${activeTenant?.currency === 'INR' ? '₹' : activeTenant?.currency ? `${activeTenant.currency} ` : ''}${summary.pendingPaymentsTotal}`
+            }
             label="Pending Payments"
             onClick={() => navigate('/finance')}
           />
@@ -239,10 +243,10 @@ export function DashboardPage() {
         </div>
         <div className="space-y-2.5">
           {(summary?.todaySchedule ?? []).map((item) => (
-            <div
+            <Link
               key={item.id}
-              onClick={() => navigate('/appointments')}
-              className="snap-card cursor-pointer border-l-4 border-l-[#83502D] p-4 transition hover:border-[#DEC6B1]"
+              to="/appointments"
+              className="block snap-card border-l-4 border-l-[#83502D] p-4 transition hover:border-[#DEC6B1]"
             >
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div className="space-y-1">
@@ -270,7 +274,7 @@ export function DashboardPage() {
                 </div>
                 <StatusChip label={item.status} tone="orange" />
               </div>
-            </div>
+            </Link>
           ))}
           {summaryQuery.isSuccess && (summary?.todaySchedule ?? []).length === 0 && (
             <div className="snap-card p-6 text-center text-sm text-[#6B7280]">

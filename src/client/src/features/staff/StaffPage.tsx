@@ -23,7 +23,7 @@ interface StaffRow {
 }
 
 export function StaffPage() {
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
   const canManage = hasPermission('staff.manage');
   const qc = useQueryClient();
 
@@ -34,6 +34,7 @@ export function StaffPage() {
   const [password, setPassword] = useState('');
   const [roleCode, setRoleCode] = useState<'OPERATIONS_ADMIN' | 'SUPERVISOR' | 'TENANT_OWNER'>('SUPERVISOR');
   const [formError, setFormError] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
 
   const staffQuery = useQuery({
     queryKey: ['staff'],
@@ -66,7 +67,11 @@ export function StaffPage() {
     mutationFn: ({ staffId, isActive }: { staffId: string; isActive: boolean }) =>
       apiRequest<StaffRow>(`/staff/${staffId}`, { method: 'PATCH', body: { isActive } }),
     onSuccess: () => {
+      setToggleError(null);
       void qc.invalidateQueries({ queryKey: ['staff'] });
+    },
+    onError: (err) => {
+      setToggleError(err instanceof ApiError ? err.message : 'Unable to update staff status');
     },
   });
 
@@ -102,6 +107,12 @@ export function StaffPage() {
           </button>
         )}
       </div>
+
+      {toggleError && (
+        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs font-semibold text-[#DC2626]">
+          {toggleError}
+        </div>
+      )}
 
       {showAdd && (
         <form onSubmit={handleCreate} className="snap-card space-y-4 p-5">
@@ -234,12 +245,21 @@ export function StaffPage() {
                       <td className="px-5 py-4 text-right">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (
+                              member.isActive &&
+                              member.user.id === user?.id &&
+                              !window.confirm(
+                                'You are about to deactivate your own account and will be signed out. Continue?',
+                              )
+                            ) {
+                              return;
+                            }
                             toggleStatusMutation.mutate({
                               staffId: member.id,
                               isActive: !member.isActive,
-                            })
-                          }
+                            });
+                          }}
                           className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 py-1 text-xs font-semibold text-[#374151] hover:border-[#DEC6B1] hover:text-[#6D4123]"
                         >
                           {member.isActive ? (

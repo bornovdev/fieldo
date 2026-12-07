@@ -20,7 +20,8 @@
     "test:integration": "vitest run tests/integration",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "prisma:deploy": "prisma migrate deploy",
+    "prisma:deploy": "prisma migrate deploy && npm run prisma:rls",
+    "prisma:rls": "prisma db execute --file prisma/rls.sql --schema prisma/schema.prisma",
     "prisma:seed": "tsx prisma/seed.ts",
     "openapi:export": "tsx src/server/app/export-openapi.ts"
   },
@@ -63,6 +64,7 @@
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.74.0",
+    "vite": "^7.3.8",
     "vitest": "^3.0.9"
   }
 }

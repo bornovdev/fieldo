@@ -170,17 +170,29 @@ describe('Phase 1D Pricing Engine, Immutable Quotations & Version-Locked Approva
     expect(approveOld.json().error.code).toBe('SUPERSEDED_QUOTATION_VERSION');
 
     // 6. Approving current v2 succeeds with preferred service date
+    const expectedPreferredDate = new Date(Date.now() + 5 * 24 * 3600_000).toISOString();
     const approveV2 = await app.inject({
       method: 'POST',
       url: `/api/v1/public/quotes/${token2}/decision`,
       payload: {
         decision: 'CUSTOMER_APPROVED',
-        preferredServiceDate: new Date(Date.now() + 5 * 24 * 3600_000).toISOString(),
+        preferredServiceDate: expectedPreferredDate,
         comments: 'Morning preferred',
       },
     });
     expect(approveV2.statusCode).toBe(200);
     expect(approveV2.json().data.decision.decision).toBe('CUSTOMER_APPROVED');
+
+    const readBack = await app.inject({
+      method: 'GET',
+      url: `/api/v1/quotations/${quote.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(readBack.statusCode).toBe(200);
+    const savedDecision = readBack.json().data.decisions?.[0];
+    expect(savedDecision?.decision).toBe('CUSTOMER_APPROVED');
+    expect(savedDecision?.comments).toBe('Morning preferred');
+    expect(savedDecision?.preferredServiceDate).toBe(expectedPreferredDate);
   });
 
   it('blocks supervisor from creating/sending quotes without quotations.write permission', async () => {

@@ -111,13 +111,16 @@ async function main() {
     });
     roleIdByCode.set(code, role.id);
 
+    const data = def.permissions.map((pCode) => {
+      const id = permIdByCode.get(pCode);
+      if (!id) {
+        throw new Error(`Unknown permission code "${pCode}" in ROLE_MATRIX for role "${code}"`);
+      }
+      return { roleId: role.id, permissionId: id };
+    });
+
     await prisma.$transaction(async (tx) => {
       await tx.rolePermission.deleteMany({ where: { roleId: role.id } });
-      const data = def.permissions
-        .map((pCode) => permIdByCode.get(pCode))
-        .filter((id): id is string => Boolean(id))
-        .map((permissionId) => ({ roleId: role.id, permissionId }));
-
       if (data.length > 0) {
         await tx.rolePermission.createMany({ data, skipDuplicates: true });
       }

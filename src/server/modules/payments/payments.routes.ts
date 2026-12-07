@@ -23,10 +23,10 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
         headers: z.object({
           'idempotency-key': z
             .string()
+            .trim()
             .min(1)
             .max(128)
-            .optional()
-            .describe('Idempotency key; retries after a committed payment must reuse the original key'),
+            .describe('Required idempotency key; retries must reuse the original key'),
         }),
         params: z.object({ invoiceId: z.string().uuid() }),
         body: z.object({
@@ -45,9 +45,16 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
       const hasExplicitPerm = hasPermission(principal, 'payments.record');
       const isSupervisor = principal.tenantRoleCode === 'SUPERVISOR';
 
-      const rawAmt = new Decimal(request.body.amount);
-      if (!rawAmt.isFinite() || rawAmt.lte(0)) {
-        throw new ValidationError('Payment amount must be greater than zero');
+      let rawAmt: Decimal;
+      try {
+        rawAmt = new Decimal(
+          typeof request.body.amount === 'string' ? request.body.amount.trim() : request.body.amount,
+        );
+      } catch {
+        throw new ValidationError('Invalid payment amount');
+      }
+      if (!rawAmt.isFinite() || rawAmt.lte(0) || rawAmt.gt('999999999999.99')) {
+        throw new ValidationError('Payment amount must be greater than zero and within DECIMAL(14,2) bounds');
       }
       if (rawAmt.decimalPlaces() > 2) {
         throw new ValidationError('Payment amount cannot exceed 2 decimal places');
@@ -55,10 +62,7 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
       const amt = rawAmt.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
       const idempHeader = request.headers['idempotency-key'];
-      const idempotencyKey =
-        typeof idempHeader === 'string' && idempHeader.trim().length > 0
-          ? `${principal.tenantId}:${idempHeader.trim()}`
-          : undefined;
+      const idempotencyKey = `${principal.tenantId}:${idempHeader.trim()}`;
 
       const result = await withTenantDb(principal.tenantId, async (tx) => {
         if (!hasExplicitPerm) {
@@ -91,10 +95,14 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
             include: { receipt: true },
           });
           if (existingPay) {
+            const reqPaidAt = request.body.paidAt ? new Date(request.body.paidAt).getTime() : null;
             if (
               existingPay.invoiceId !== inv.id ||
               !new Decimal(existingPay.amount.toString()).equals(amt) ||
-              existingPay.method !== request.body.method
+              existingPay.method !== request.body.method ||
+              (existingPay.reference ?? null) !== (request.body.reference ?? null) ||
+              (existingPay.notes ?? null) !== (request.body.notes ?? null) ||
+              (reqPaidAt !== null && existingPay.paidAt.getTime() !== reqPaidAt)
             ) {
               throw new ConflictError(
                 'Idempotency-Key was already used for a different payment request',
@@ -193,6 +201,7 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
       assertPermission(principal, 'payments.reverse');
 
       const reversed = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM payments WHERE id = ${request.params.paymentId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const pay = await tx.payment.findFirst({
           where: { id: request.params.paymentId, tenantId: principal.tenantId! },
         });

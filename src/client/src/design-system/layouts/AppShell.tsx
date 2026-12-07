@@ -39,6 +39,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
   );
   const openMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const navigate = useNavigate();
 
@@ -51,10 +53,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (wasOpenRef.current && !mobileMenuOpen && !isDesktop) {
+    if (mobileMenuOpen && !isDesktop) {
+      closeMenuBtnRef.current?.focus();
+    } else if (wasOpenRef.current && !mobileMenuOpen && !isDesktop) {
       openMenuBtnRef.current?.focus();
     }
     wasOpenRef.current = mobileMenuOpen;
+  }, [mobileMenuOpen, isDesktop]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen || isDesktop) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        return;
+      }
+      if (e.key === 'Tab' && drawerRef.current) {
+        const focusables = drawerRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [mobileMenuOpen, isDesktop]);
 
   const navItems: NavItem[] = [
@@ -150,6 +181,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Sidebar */}
       <aside
+        ref={drawerRef}
         aria-hidden={!isDesktop && !mobileMenuOpen}
         inert={!isDesktop && !mobileMenuOpen}
         className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-[#EEF0F4] bg-white transition-transform duration-200 lg:translate-x-0 ${
@@ -159,6 +191,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="flex h-16 items-center justify-between border-b border-[#EEF0F4] px-5">
           <FieldoLogo />
           <button
+            ref={closeMenuBtnRef}
             type="button"
             aria-label="Close navigation"
             onClick={() => setMobileMenuOpen(false)}

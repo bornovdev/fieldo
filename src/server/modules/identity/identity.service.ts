@@ -28,6 +28,10 @@ export async function loginUser(input: LoginInput) {
   const normalizedEmail = input.email.trim().toLowerCase();
 
   return withPlatformBypassDb(async (tx) => {
+    const pre = await tx.user.findUnique({ where: { email: normalizedEmail }, select: { id: true } });
+    if (pre) {
+      await tx.$executeRaw`SELECT 1 FROM users WHERE id = ${pre.id}::uuid FOR UPDATE`;
+    }
     const user = await tx.user.findUnique({
       where: { email: normalizedEmail },
       include: {
@@ -199,6 +203,16 @@ export async function refreshSession(refreshToken: string, ipAddress?: string) {
       throw new UnauthorizedError('Refresh token expired', 'REFRESH_TOKEN_EXPIRED');
     }
 
+    if (session.tokenFamilyId) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${session.tokenFamilyId}))`;
+    }
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`user_auth:${session.userId}`}))`;
+
+    const freshSession = await tx.userSession.findUnique({ where: { id: session.id } });
+    if (!freshSession || freshSession.revokedAt !== null) {
+      return { reusedTokenFamilyId: session.tokenFamilyId as string | null };
+    }
+
     const activeMembership = session.activeTenantId
       ? session.user.memberships.find(
           (m) => m.tenantId === session.activeTenantId && m.tenant.status === 'ACTIVE',
@@ -277,6 +291,7 @@ export async function logoutSession(principal: {
       select: { id: true, tokenFamilyId: true },
     });
     if (current?.tokenFamilyId) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${current.tokenFamilyId}))`;
       await tx.userSession.updateMany({
         where: { tokenFamilyId: current.tokenFamilyId, revokedAt: null },
         data: { revokedAt: new Date(), revokedReason: 'USER_LOGOUT' },
@@ -310,6 +325,7 @@ export async function logoutByRefreshToken(refreshToken: string): Promise<boolea
     if (!session) return false;
 
     if (session.tokenFamilyId) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${session.tokenFamilyId}))`;
       await tx.userSession.updateMany({
         where: { tokenFamilyId: session.tokenFamilyId, revokedAt: null },
         data: { revokedAt: new Date(), revokedReason: 'USER_LOGOUT' },
@@ -363,10 +379,6 @@ export async function requestPasswordReset(email: string) {
       },
       tx,
     );
-
-    if (process.env.NODE_ENV === 'development') {
-      logger.info({ userId: user.id }, 'Password reset token generated (delivery adapter pending)');
-    }
   });
 }
 
@@ -382,6 +394,9 @@ export async function completePasswordReset(token: string, newPassword: string) 
     if (!resetRecord || resetRecord.usedAt !== null || resetRecord.expiresAt <= new Date()) {
       throw new ValidationError('Invalid or expired password reset token');
     }
+
+    await tx.$executeRaw`SELECT 1 FROM users WHERE id = ${resetRecord.userId}::uuid FOR UPDATE`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`user_auth:${resetRecord.userId}`}))`;
 
     const claimed = await tx.passwordResetToken.updateMany({
       where: { id: resetRecord.id, usedAt: null, expiresAt: { gt: new Date() } },

@@ -157,6 +157,7 @@ export function AppointmentsPage() {
     },
     onSuccess: ({ targetId }) => {
       void qc.invalidateQueries({ queryKey: ['appointments'] });
+      void qc.invalidateQueries({ queryKey: ['availability'] });
       setRescheduleTarget((cur) => (cur?.id === targetId ? null : cur));
       setErrorMsg(null);
     },
@@ -171,6 +172,7 @@ export function AppointmentsPage() {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['appointments'] });
+      void qc.invalidateQueries({ queryKey: ['availability'] });
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to cancel appointment'),
@@ -359,6 +361,7 @@ export function AppointmentsPage() {
                   onChange={(e) => setSupervisorId(e.target.value)}
                   className="w-full rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-sm"
                 >
+                  <option value="">Auto-assign (best available)</option>
                   {selectedSlot.eligibleSupervisors.map((sup) => (
                     <option key={sup.tenantUserId} value={sup.tenantUserId}>
                       {sup.fullName} ({sup.dayWorkload} visits today)

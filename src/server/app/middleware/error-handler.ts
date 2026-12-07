@@ -49,6 +49,21 @@ export function globalErrorHandler(
     return;
   }
 
+  const statusCode = 'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500;
+  if (statusCode >= 400 && statusCode < 500) {
+    const code = 'code' in error && typeof error.code === 'string' ? error.code : 'BAD_REQUEST';
+    reply.status(statusCode).send({
+      error: {
+        code,
+        message: error.message,
+        details: null,
+        retryable: false,
+        requestId,
+      },
+    });
+    return;
+  }
+
   logger.error({ err: error, requestId }, 'Unhandled request error');
 
   reply.status(500).send({

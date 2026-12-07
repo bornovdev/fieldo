@@ -138,6 +138,7 @@ export async function registerPlatformRoutes(app: FastifyInstance): Promise<void
       assertPlatformRole(principal, ['PLATFORM_ADMIN']);
 
       const integration = await withPlatformBypassDb(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${request.body.phoneNumberId}))`;
         const tenant = await tx.tenant.findUnique({ where: { id: request.params.tenantId } });
         if (!tenant) throw new NotFoundError('Tenant not found');
 
@@ -365,6 +366,14 @@ export async function registerPlatformRoutes(app: FastifyInstance): Promise<void
         if (!tenant) throw new NotFoundError('Tenant not found');
         if (!tenant.billingConfig || tenant.billingConfig.billingMode === 'NONE') {
           throw new ValidationError('Tenant has no active platform billing rule configured');
+        }
+        if (
+          tenant.billingConfig.invoicePercentEnabled &&
+          tenant.defaultCurrency !== tenant.billingConfig.billingCurrency
+        ) {
+          throw new ValidationError(
+            `Invoice percentage billing requires tenant currency (${tenant.defaultCurrency}) to match billingCurrency (${tenant.billingConfig.billingCurrency})`,
+          );
         }
         const usage = await queryTenantPeriodUsage(tx, tenant.id, periodStart, periodEnd, tenant.billingConfig);
         return computePlatformBillingPreview({ usage, config: tenant.billingConfig });

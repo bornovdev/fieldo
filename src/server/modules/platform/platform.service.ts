@@ -128,7 +128,7 @@ export async function queryTenantPeriodUsage(
       WHERE tenant_id = ${tenantId}::uuid
         AND status = 'COMPLETED'
         AND completed_at >= ${periodStart}
-        AND completed_at <= ${periodEnd}
+        AND completed_at < ${periodEnd}
     `;
     servicesTakenCount = Number(res[0]?.cnt ?? 0n);
   }
@@ -140,7 +140,7 @@ export async function queryTenantPeriodUsage(
       FROM appointments
       WHERE tenant_id = ${tenantId}::uuid
         AND created_at >= ${periodStart}
-        AND created_at <= ${periodEnd}
+        AND created_at < ${periodEnd}
     `;
     appointmentsCount = Number(totalRes[0]?.cnt ?? 0n);
 
@@ -234,7 +234,7 @@ export async function queryAllTenantsPeriodUsage(
       WHERE tenant_id = ANY(${tenantIds}::uuid[])
         AND status = 'COMPLETED'
         AND completed_at >= ${periodStart}
-        AND completed_at <= ${periodEnd}
+        AND completed_at < ${periodEnd}
       GROUP BY tenant_id
     `;
     for (const row of jobRows) {
@@ -249,7 +249,7 @@ export async function queryAllTenantsPeriodUsage(
       FROM appointments
       WHERE tenant_id = ANY(${tenantIds}::uuid[])
         AND created_at >= ${periodStart}
-        AND created_at <= ${periodEnd}
+        AND created_at < ${periodEnd}
       GROUP BY tenant_id
     `;
     for (const row of totalRows) {
@@ -501,6 +501,11 @@ export async function upsertTenantBillingConfig(params: {
   return withPlatformBypassDb(async (tx) => {
     const tenant = await tx.tenant.findUnique({ where: { id: params.tenantId } });
     if (!tenant) throw new NotFoundError('Tenant not found');
+    if (params.invoicePercentEnabled && tenant.defaultCurrency !== params.billingCurrency) {
+      throw new ValidationError(
+        `Invoice percentage billing requires tenant currency (${tenant.defaultCurrency}) to match billingCurrency (${params.billingCurrency})`,
+      );
+    }
 
     const config = await tx.platformTenantBillingConfig.upsert({
       where: { tenantId: params.tenantId },
@@ -667,9 +672,13 @@ export async function issuePlatformInvoice(params: {
       throw new ConflictError(`Cannot issue invoice in status ${invoice.status}`, 'INVALID_STATE_TRANSITION');
     }
 
+    const isZeroTotal = new Decimal(invoice.totalAmount.toString()).lte(0);
     const updated = await tx.platformTenantInvoice.update({
       where: { id: invoice.id },
-      data: { status: 'ISSUED', issuedAt: new Date() },
+      data: {
+        status: isZeroTotal ? 'PAID' : 'ISSUED',
+        issuedAt: new Date(),
+      },
     });
 
     await recordAudit(
@@ -756,7 +765,10 @@ export async function recordPlatformInvoicePayment(params: {
         if (
           existingPayment.platformInvoiceId !== invoice.id ||
           !new Decimal(existingPayment.amount.toString()).equals(paymentAmt) ||
-          existingPayment.method !== params.method
+          existingPayment.method !== params.method ||
+          (existingPayment.reference ?? null) !== (params.reference ?? null) ||
+          (existingPayment.notes ?? null) !== (params.notes ?? null) ||
+          existingPayment.paidAt.getTime() !== params.paidAt.getTime()
         ) {
           throw new ConflictError(
             'Idempotency-Key was already used for a different platform payment request',

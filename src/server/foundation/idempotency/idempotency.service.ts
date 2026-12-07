@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../database/prisma.js';
+import { ConflictError } from '../errors/app-error.js';
 
 const inFlightByKey = new Map<string, Promise<{ statusCode: number; body: unknown; replayed: boolean }>>();
 
@@ -15,11 +16,12 @@ export async function executeIdempotent<T>(params: {
   }
 
   const run = async (): Promise<{ statusCode: number; body: T; replayed: boolean }> => {
+    const now = new Date();
     const existing = await prisma.idempotencyRecord.findUnique({
       where: { scopeKey: params.scopeKey },
     });
 
-    if (existing && existing.expiresAt > new Date()) {
+    if (existing && existing.expiresAt > now && existing.statusCode > 0) {
       return {
         statusCode: existing.statusCode,
         body: existing.responseJson as T,
@@ -27,36 +29,55 @@ export async function executeIdempotent<T>(params: {
       };
     }
 
-    const result = await params.handler();
-    const expiresAt = new Date(Date.now() + (params.ttlSeconds ?? 86400) * 1000);
-
+    const claimExpiry = new Date(Date.now() + 60_000);
+    let claimed = false;
     try {
-      await prisma.idempotencyRecord.upsert({
-        where: { scopeKey: params.scopeKey },
-        update: {
-          statusCode: result.statusCode,
-          responseJson: result.body as Prisma.InputJsonValue,
-          expiresAt,
-        },
-        create: {
-          scopeKey: params.scopeKey,
-          statusCode: result.statusCode,
-          responseJson: result.body as Prisma.InputJsonValue,
-          expiresAt,
-        },
-      });
-    } catch {
-      const winner = await prisma.idempotencyRecord.findUnique({
-        where: { scopeKey: params.scopeKey },
-      });
-      if (winner && winner.expiresAt > new Date()) {
-        return {
-          statusCode: winner.statusCode,
-          body: winner.responseJson as T,
-          replayed: true,
-        };
+      if (existing && existing.expiresAt <= now) {
+        const res = await prisma.idempotencyRecord.updateMany({
+          where: { scopeKey: params.scopeKey, expiresAt: { lte: now } },
+          data: { statusCode: 0, responseJson: { __pending: true } as Prisma.InputJsonValue, expiresAt: claimExpiry },
+        });
+        claimed = res.count > 0;
+      } else if (!existing) {
+        await prisma.idempotencyRecord.create({
+          data: {
+            scopeKey: params.scopeKey,
+            statusCode: 0,
+            responseJson: { __pending: true } as Prisma.InputJsonValue,
+            expiresAt: claimExpiry,
+          },
+        });
+        claimed = true;
       }
+    } catch {
+      claimed = false;
     }
+
+    if (!claimed) {
+      const winner = await prisma.idempotencyRecord.findUnique({ where: { scopeKey: params.scopeKey } });
+      if (winner && winner.expiresAt > new Date() && winner.statusCode > 0) {
+        return { statusCode: winner.statusCode, body: winner.responseJson as T, replayed: true };
+      }
+      throw new ConflictError('A request with this Idempotency-Key is already in progress', 'IDEMPOTENCY_IN_PROGRESS');
+    }
+
+    let result: { statusCode: number; body: T };
+    try {
+      result = await params.handler();
+    } catch (err) {
+      await prisma.idempotencyRecord.deleteMany({ where: { scopeKey: params.scopeKey, statusCode: 0 } }).catch(() => undefined);
+      throw err;
+    }
+
+    const expiresAt = new Date(Date.now() + (params.ttlSeconds ?? 86400) * 1000);
+    await prisma.idempotencyRecord.update({
+      where: { scopeKey: params.scopeKey },
+      data: {
+        statusCode: result.statusCode,
+        responseJson: result.body as Prisma.InputJsonValue,
+        expiresAt,
+      },
+    });
 
     return { ...result, replayed: false };
   };

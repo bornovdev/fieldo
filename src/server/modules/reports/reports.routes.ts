@@ -3,7 +3,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { authenticateRequest, requirePrincipal } from '../../app/middleware/authentication.js';
-import { assertPermission } from '../../foundation/authorization/policy.js';
+import { assertPermission, hasPermission } from '../../foundation/authorization/policy.js';
 import { ForbiddenError } from '../../foundation/errors/app-error.js';
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import { roundMoney } from '../../shared-domain/money/money.js';
@@ -12,10 +12,49 @@ function toCsv(rows: Array<Record<string, unknown>>): string {
   if (rows.length === 0) return '';
   const headers = Object.keys(rows[0]!);
   const esc = (v: unknown) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replaceAll('"', '""')}"` : s;
+    const raw = v === null || v === undefined ? '' : String(v);
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')
+      ? `"${safe.replaceAll('"', '""')}"`
+      : safe;
   };
   return [headers.join(','), ...rows.map((r) => headers.map((h) => esc(r[h])).join(','))].join('\n');
+}
+
+function getTenantDayBounds(now: Date, timeZone: string): { dayStart: Date; dayEnd: Date } {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+    const tzWallUtcMs = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour === '24' ? '0' : parts.hour),
+      Number(parts.minute),
+      Number(parts.second),
+    );
+    const offsetMs = tzWallUtcMs - Math.floor(now.getTime() / 1000) * 1000;
+    const dayStart = new Date(
+      Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), 0, 0, 0) - offsetMs,
+    );
+    return { dayStart, dayEnd: new Date(dayStart.getTime() + 24 * 3600_000) };
+  } catch {
+    const IST_OFFSET_MS = 330 * 60_000;
+    const istNow = new Date(now.getTime() + IST_OFFSET_MS);
+    const dayStart = new Date(
+      Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 0, 0, 0) - IST_OFFSET_MS,
+    );
+    return { dayStart, dayEnd: new Date(dayStart.getTime() + 24 * 3600_000) };
+  }
 }
 
 export async function registerReportRoutes(app: FastifyInstance): Promise<void> {
@@ -41,15 +80,15 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
       }
 
       const now = new Date();
-      const IST_OFFSET_MS = 330 * 60_000;
-      const istNow = new Date(now.getTime() + IST_OFFSET_MS);
-      const dayStart = new Date(
-        Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 0, 0, 0) - IST_OFFSET_MS,
-      );
-      const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000);
       const isSupervisor = principal.tenantRoleCode === 'SUPERVISOR';
+      const canSeeFinance = hasPermission(principal, 'invoices.read_all') || hasPermission(principal, 'reports.read');
 
       const data = await withTenantDb(principal.tenantId, async (tx) => {
+        const tenantRow = await tx.tenant.findUnique({
+          where: { id: principal.tenantId! },
+          select: { defaultTimezone: true },
+        });
+        const { dayStart, dayEnd } = getTenantDayBounds(now, tenantRow?.defaultTimezone ?? 'Asia/Kolkata');
         if (isSupervisor) {
           const self = await tx.tenantUser.findUnique({
             where: { tenantId_userId: { tenantId: principal.tenantId!, userId: principal.userId } },
@@ -146,10 +185,13 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
           tx.serviceJob.count({
             where: { tenantId: principal.tenantId!, status: 'IN_PROGRESS' },
           }),
-          tx.invoice.findMany({
-            where: { tenantId: principal.tenantId!, status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
-            select: { totalAmount: true, paidAmount: true },
-          }),
+          canSeeFinance
+            ? tx.invoice.aggregate({
+                where: { tenantId: principal.tenantId!, status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
+                _count: { _all: true },
+                _sum: { totalAmount: true, paidAmount: true },
+              })
+            : Promise.resolve(null),
           tx.appointment.findMany({
             where: {
               tenantId: principal.tenantId!,
@@ -161,11 +203,11 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
           }),
         ]);
 
-        const pendingBalance = pendingInvoices.reduce(
-          (acc, inv) =>
-            acc.plus(new Decimal(inv.totalAmount.toString()).minus(inv.paidAmount.toString())),
-          new Decimal(0),
-        );
+        const pendingBalance = pendingInvoices
+          ? new Decimal(pendingInvoices._sum.totalAmount?.toString() ?? '0').minus(
+              pendingInvoices._sum.paidAmount?.toString() ?? '0',
+            )
+          : new Decimal(0);
 
         const siteIds = [...new Set(upcomingVisits.map((a) => a.siteId))];
         const sites = siteIds.length
@@ -183,8 +225,8 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
           pendingQuotations,
           approvedQuotesAwaitingBooking,
           inProgressJobs,
-          pendingInvoiceCount: pendingInvoices.length,
-          pendingPaymentsTotal: roundMoney(pendingBalance),
+          pendingInvoiceCount: pendingInvoices ? pendingInvoices._count._all : 0,
+          pendingPaymentsTotal: canSeeFinance ? roundMoney(pendingBalance) : null,
           todaySchedule: upcomingVisits.map((a) => ({
             id: a.id,
             number: a.appointmentNumber,

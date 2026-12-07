@@ -914,8 +914,7 @@ availability check and provider confirmation.
 -   Prevent overlapping visits/jobs for the same supervisor.
 -   Consider estimated visit duration and configurable buffer time.
 -   Offer alternative slots if no eligible supervisor is available.
--   Admin can override assignment only with conflict warning and
-    authorized action.
+-   Admin can override assignment (`allowConflictOverride: true`) only as an authorized admin/manager action with an explicit `overrideReason` and a mandatory audit record (`APPOINTMENT_CREATED_WITH_CONFLICT_OVERRIDE` / `APPOINTMENT_RESCHEDULED_WITH_CONFLICT_OVERRIDE`).
 
 ## 11.2 Auto-assignment
 

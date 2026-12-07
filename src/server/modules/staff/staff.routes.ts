@@ -86,6 +86,10 @@ export async function registerStaffRoutes(app: FastifyInstance): Promise<void> {
       if (!principal.tenantId) throw new ForbiddenError('Tenant context required');
       assertPermission(principal, 'staff.manage');
 
+      if (request.body.roleCode === 'TENANT_OWNER' && principal.tenantRoleCode !== 'TENANT_OWNER') {
+        throw new ForbiddenError('Only a TENANT_OWNER can create another TENANT_OWNER');
+      }
+
       const email = request.body.email.trim().toLowerCase();
       const passwordHash = await hashPassword(request.body.password);
 
@@ -93,18 +97,22 @@ export async function registerStaffRoutes(app: FastifyInstance): Promise<void> {
         const role = await tx.role.findUnique({ where: { code: request.body.roleCode } });
         if (!role) throw new NotFoundError('Role not found');
 
-        let user = await tx.user.findUnique({ where: { email } });
-        if (!user) {
-          user = await tx.user.create({
-            data: {
-              email,
-              fullName: request.body.fullName,
-              phone: request.body.phone ?? null,
-              passwordHash,
-              isActive: true,
-            },
-          });
+        const existingUser = await tx.user.findUnique({ where: { email } });
+        if (existingUser) {
+          throw new ConflictError(
+            'A user with this email already exists; direct staff creation cannot attach existing accounts without an invitation',
+          );
         }
+
+        const user = await tx.user.create({
+          data: {
+            email,
+            fullName: request.body.fullName,
+            phone: request.body.phone ?? null,
+            passwordHash,
+            isActive: true,
+          },
+        });
 
         const existingMembership = await tx.tenantUser.findUnique({
           where: { tenantId_userId: { tenantId: principal.tenantId!, userId: user.id } },
@@ -173,8 +181,34 @@ export async function registerStaffRoutes(app: FastifyInstance): Promise<void> {
         await tx.$executeRaw`SELECT 1 FROM tenant_users WHERE id = ${request.params.staffId}::uuid FOR UPDATE`;
         const existing = await tx.tenantUser.findFirst({
           where: { id: request.params.staffId, tenantId: principal.tenantId! },
+          include: { role: true },
         });
         if (!existing) throw new NotFoundError('Staff member not found');
+
+        if (
+          (existing.role.code === 'TENANT_OWNER' || request.body.roleCode === 'TENANT_OWNER') &&
+          principal.tenantRoleCode !== 'TENANT_OWNER'
+        ) {
+          throw new ForbiddenError('Only a TENANT_OWNER can modify or assign the TENANT_OWNER role');
+        }
+
+        const demotingOwner =
+          existing.role.code === 'TENANT_OWNER' &&
+          request.body.roleCode !== undefined &&
+          request.body.roleCode !== 'TENANT_OWNER';
+        const deactivatingOwner = existing.role.code === 'TENANT_OWNER' && request.body.isActive === false;
+        if ((demotingOwner || deactivatingOwner) && existing.isActive) {
+          const activeOwnerCount = await tx.tenantUser.count({
+            where: {
+              tenantId: principal.tenantId!,
+              isActive: true,
+              role: { code: 'TENANT_OWNER' },
+            },
+          });
+          if (activeOwnerCount <= 1) {
+            throw new ConflictError('Cannot deactivate or demote the last active TENANT_OWNER');
+          }
+        }
 
         let newRoleId: string | undefined;
         if (request.body.roleCode) {

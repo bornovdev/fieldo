@@ -9,9 +9,11 @@ interface TenantBillingConfig {
   billingMode: 'NONE' | 'PER_APPOINTMENT' | 'INVOICE_PERCENTAGE' | 'COMBINED';
   perAppointmentEnabled: boolean;
   perAppointmentFee: string;
+  billableAppointmentStatuses?: string[];
   invoicePercentEnabled: boolean;
   invoicePercentageRate: string;
   invoicePercentBasis: 'SUBTOTAL' | 'GRAND_TOTAL';
+  billableInvoiceStatuses?: string[];
   billingCurrency: string;
   taxRatePercent: string;
   notes: string | null;
@@ -77,9 +79,11 @@ export function PlatformAdminPage() {
   const [billingForm, setBillingForm] = useState({
     perAppointmentEnabled: false,
     perAppointmentFee: '0.00',
+    billableAppointmentStatuses: ['COMPLETED'] as string[],
     invoicePercentEnabled: false,
     invoicePercentageRate: '0.00',
     invoicePercentBasis: 'SUBTOTAL' as 'SUBTOTAL' | 'GRAND_TOTAL',
+    billableInvoiceStatuses: ['ISSUED', 'PARTIALLY_PAID', 'PAID'] as string[],
     billingCurrency: 'INR',
     taxRatePercent: '18.00',
     notes: '',
@@ -94,14 +98,16 @@ export function PlatformAdminPage() {
   const [periodFrom, setPeriodFrom] = useState(firstOfMonth);
   const [periodTo, setPeriodTo] = useState(todayStr);
 
-  const parsedFrom = periodFrom ? new Date(periodFrom) : null;
-  const parsedTo = periodTo ? new Date(`${periodTo}T23:59:59Z`) : null;
+  const parsedFrom = periodFrom ? new Date(`${periodFrom}T00:00:00Z`) : null;
+  const parsedTo = periodTo
+    ? new Date(new Date(`${periodTo}T00:00:00Z`).getTime() + 24 * 3600_000)
+    : null;
   const isPeriodValid = Boolean(
     parsedFrom &&
       parsedTo &&
       !Number.isNaN(parsedFrom.getTime()) &&
       !Number.isNaN(parsedTo.getTime()) &&
-      parsedFrom <= parsedTo,
+      parsedFrom < parsedTo,
   );
 
   const usageQuery = useQuery({
@@ -115,6 +121,22 @@ export function PlatformAdminPage() {
     enabled: isPeriodValid,
   });
 
+  const tenantsQuery = useQuery({
+    queryKey: ['platform-tenants'],
+    queryFn: () =>
+      apiRequest<
+        Array<{
+          id: string;
+          name: string;
+          slug: string;
+          status: string;
+          defaultCurrency: string;
+          defaultTimezone: string;
+        }>
+      >('/platform/tenants'),
+    enabled: tab === 'tenants',
+  });
+
   const invoicesQuery = useQuery({
     queryKey: ['platform-invoices'],
     queryFn: () => apiRequest<PlatformInvoiceRow[]>('/platform/invoices'),
@@ -125,6 +147,7 @@ export function PlatformAdminPage() {
     mutationFn: (body: typeof newTenant) => apiRequest('/platform/tenants', { method: 'POST', body }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['platform-usage'] });
+      void qc.invalidateQueries({ queryKey: ['platform-tenants'] });
       setShowNewTenant(false);
       setNotice('Tenant onboarded successfully.');
       setErrorMsg(null);
@@ -152,7 +175,7 @@ export function PlatformAdminPage() {
       if (!isPeriodValid || !parsedFrom || !parsedTo) {
         return Promise.reject(new Error('Please select a valid date range (From <= To).'));
       }
-      return apiRequest<PlatformInvoiceRow>('/platform/invoices', {
+      return apiRequest<{ id: string; invoiceNumber: string }>('/platform/invoices', {
         method: 'POST',
         body: {
           tenantId,
@@ -204,9 +227,11 @@ export function PlatformAdminPage() {
     setBillingForm({
       perAppointmentEnabled: c?.perAppointmentEnabled ?? false,
       perAppointmentFee: c?.perAppointmentFee ?? '0.00',
+      billableAppointmentStatuses: c?.billableAppointmentStatuses ?? ['COMPLETED'],
       invoicePercentEnabled: c?.invoicePercentEnabled ?? false,
       invoicePercentageRate: c?.invoicePercentageRate ?? '0.00',
       invoicePercentBasis: c?.invoicePercentBasis ?? 'SUBTOTAL',
+      billableInvoiceStatuses: c?.billableInvoiceStatuses ?? ['ISSUED', 'PARTIALLY_PAID', 'PAID'],
       billingCurrency: c?.billingCurrency ?? row.billingCurrency ?? 'INR',
       taxRatePercent: c?.taxRatePercent ?? '18.00',
       notes: c?.notes ?? '',
@@ -494,7 +519,7 @@ export function PlatformAdminPage() {
       )}
 
       {/* Usage & Charge Rules Table */}
-      {(tab === 'usage' || tab === 'tenants') && (
+      {tab === 'usage' && (
         <div className="space-y-3">
           {!isPeriodValid && (
             <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs font-semibold text-[#DC2626]">
@@ -502,6 +527,22 @@ export function PlatformAdminPage() {
             </div>
           )}
           <div className="snap-card overflow-hidden">
+          {usageQuery.isLoading ? (
+            <div className="p-8 text-center text-sm text-[#6B7280]">Loading tenant usage...</div>
+          ) : usageQuery.isError ? (
+            <div className="flex flex-col items-center gap-3 p-8 text-center">
+              <p className="text-sm font-medium text-[#DC2626]">Failed to load tenant usage.</p>
+              <button
+                type="button"
+                onClick={() => void usageQuery.refetch()}
+                className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (usageQuery.data?.tenants ?? []).length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#6B7280]">No tenants found for this period.</div>
+          ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[#EEF0F4] bg-[#F9FAFB] text-xs font-semibold uppercase text-[#6B7280]">
@@ -570,13 +611,79 @@ export function PlatformAdminPage() {
               </tbody>
             </table>
           </div>
+          )}
         </div>
+        </div>
+      )}
+
+      {/* Tenants Directory Table */}
+      {tab === 'tenants' && (
+        <div className="snap-card overflow-hidden">
+          {tenantsQuery.isLoading ? (
+            <div className="p-8 text-center text-sm text-[#6B7280]">Loading tenants...</div>
+          ) : tenantsQuery.isError ? (
+            <div className="flex flex-col items-center gap-3 p-8 text-center">
+              <p className="text-sm font-medium text-[#DC2626]">Failed to load tenants directory.</p>
+              <button
+                type="button"
+                onClick={() => void tenantsQuery.refetch()}
+                className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (tenantsQuery.data ?? []).length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#6B7280]">No tenants onboarded yet.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-[#EEF0F4] bg-[#F9FAFB] text-xs font-semibold uppercase text-[#6B7280]">
+                  <tr>
+                    <th className="px-5 py-3.5">Tenant</th>
+                    <th className="px-5 py-3.5">Slug</th>
+                    <th className="px-5 py-3.5">Currency</th>
+                    <th className="px-5 py-3.5">Timezone</th>
+                    <th className="px-5 py-3.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF0F4]">
+                  {(tenantsQuery.data ?? []).map((t) => (
+                    <tr key={t.id} className="hover:bg-[#FAFAFC]">
+                      <td className="px-5 py-4 font-semibold text-[#111827]">{t.name}</td>
+                      <td className="px-5 py-4 text-xs text-[#6B7280]">{t.slug}</td>
+                      <td className="px-5 py-4 text-xs">{t.defaultCurrency}</td>
+                      <td className="px-5 py-4 text-xs text-[#6B7280]">{t.defaultTimezone}</td>
+                      <td className="px-5 py-4">
+                        <StatusChip label={t.status} tone={t.status === 'ACTIVE' ? 'green' : 'slate'} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
       {/* Platform Invoices Table */}
       {tab === 'invoices' && (
         <div className="snap-card overflow-hidden">
+          {invoicesQuery.isLoading ? (
+            <div className="p-8 text-center text-sm text-[#6B7280]">Loading platform invoices...</div>
+          ) : invoicesQuery.isError ? (
+            <div className="flex flex-col items-center gap-3 p-8 text-center">
+              <p className="text-sm font-medium text-[#DC2626]">Failed to load platform invoices.</p>
+              <button
+                type="button"
+                onClick={() => void invoicesQuery.refetch()}
+                className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (invoicesQuery.data ?? []).length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#6B7280]">No platform invoices generated yet.</div>
+          ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[#EEF0F4] bg-[#F9FAFB] text-xs font-semibold uppercase text-[#6B7280]">
@@ -637,6 +744,7 @@ export function PlatformAdminPage() {
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
     </div>

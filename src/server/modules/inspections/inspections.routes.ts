@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Prisma } from '@prisma/client';
+import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { authenticateRequest, requirePrincipal } from '../../app/middleware/authentication.js';
 import { assertPermission, hasPermission } from '../../foundation/authorization/policy.js';
@@ -9,9 +10,47 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import { calculateMeasurementRecord } from '../measurements/measurement.calculator.js';
 
+const MAX_DECIMAL_14_4 = new Decimal('9999999999.9999');
+
+function assertDecimal14_4(value: number | string | undefined, fieldName: string): void {
+  if (value === undefined) return;
+  let d: Decimal;
+  try {
+    d = new Decimal(value);
+  } catch {
+    throw new ValidationError(`Invalid numeric value for ${fieldName}`);
+  }
+  if (!d.isFinite() || d.abs().gt(MAX_DECIMAL_14_4)) {
+    throw new ValidationError(`${fieldName} must be a finite number within DECIMAL(14,4) bounds`);
+  }
+}
+
+function validateMeasurementPayloadBounds(
+  input: {
+    measurementType: string;
+    length?: number | string;
+    breadth?: number | string;
+    height?: number | string;
+    count?: number | string;
+    directValue?: number | string;
+  },
+  computed: { calculatedQuantity: string; canonicalQuantity: string },
+): void {
+  if (input.measurementType !== 'VOLUME' && input.height !== undefined) {
+    throw new ValidationError(`height is only allowed for VOLUME measurements`);
+  }
+  assertDecimal14_4(input.length, 'length');
+  assertDecimal14_4(input.breadth, 'breadth');
+  assertDecimal14_4(input.height, 'height');
+  assertDecimal14_4(input.count, 'count');
+  assertDecimal14_4(input.directValue, 'directValue');
+  assertDecimal14_4(computed.calculatedQuantity, 'calculatedQuantity');
+  assertDecimal14_4(computed.canonicalQuantity, 'canonicalQuantity');
+}
+
 const measurementPayloadSchema = z.object({
   roomId: z.string().uuid().optional(),
-  clientRefId: z.string().max(100).optional(),
+  clientRefId: z.string().min(1).max(100).optional(),
   label: z.string().max(120).optional(),
   measurementType: z.enum(['AREA', 'VOLUME', 'PERIMETER', 'COUNT', 'DIRECT_AREA', 'FIXED_QUANTITY']),
   inputUnit: z.string().min(1).max(24),
@@ -147,11 +186,15 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       if (!canManageAll && !canCapture) throw new ForbiddenError('Insufficient inspection permission');
 
       const inspection = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM appointments WHERE id = ${request.body.appointmentId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const appt = await tx.appointment.findFirst({
           where: { id: request.body.appointmentId, tenantId: principal.tenantId! },
           include: { inspection: true },
         });
         if (!appt) throw new NotFoundError('Appointment not found');
+        if (appt.status === 'CANCELLED') {
+          throw new ConflictError('Cannot start inspection for a cancelled appointment');
+        }
 
         if (!canManageAll) {
           const self = await tx.tenantUser.findUnique({
@@ -173,7 +216,8 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           const tpl = await tx.roomTemplate.findFirst({
             where: { id: request.body.roomTemplateId, tenantId: principal.tenantId! },
           });
-          if (tpl && Array.isArray(tpl.roomsJson)) {
+          if (!tpl) throw new NotFoundError('Room template not found');
+          if (Array.isArray(tpl.roomsJson)) {
             templateRooms = tpl.roomsJson as Array<{ name: string }>;
           }
         }
@@ -277,7 +321,7 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
         params: z.object({ inspectionId: z.string().uuid() }),
         body: z.object({
           name: z.string().min(1).max(120),
-          clientRefId: z.string().max(100).optional(),
+          clientRefId: z.string().min(1).max(100).optional(),
           notes: z.string().max(500).optional(),
         }),
       },
@@ -298,8 +342,8 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           request.params.inspectionId,
           true,
         );
-        if (insp.status === 'APPROVED') {
-          throw new ConflictError('Cannot modify rooms on an approved inspection');
+        if (insp.status === 'APPROVED' || insp.status === 'SUBMITTED') {
+          throw new ConflictError(`Cannot modify rooms on a ${insp.status.toLowerCase()} inspection`);
         }
 
         if (request.body.clientRefId) {
@@ -361,7 +405,9 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           request.params.inspectionId,
           true,
         );
-        if (insp.status === 'APPROVED') throw new ConflictError('Approved inspection cannot be edited');
+        if (insp.status === 'APPROVED' || insp.status === 'SUBMITTED') {
+          throw new ConflictError(`${insp.status} inspection cannot be edited`);
+        }
 
         const sourceRoom = await tx.inspectionRoom.findFirst({
           where: { id: request.params.roomId, inspectionId: insp.id, tenantId: principal.tenantId! },
@@ -436,6 +482,7 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
         count: request.body.count,
         directValue: request.body.directValue,
       });
+      validateMeasurementPayloadBounds(request.body, computed);
 
       const saved = await withTenantDb(principal.tenantId, async (tx) => {
         const insp = await assertInspectionAccess(
@@ -446,7 +493,9 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           request.params.inspectionId,
           true,
         );
-        if (insp.status === 'APPROVED') throw new ConflictError('Cannot add measurements to approved inspection');
+        if (insp.status === 'APPROVED' || insp.status === 'SUBMITTED') {
+          throw new ConflictError(`Cannot add measurements to ${insp.status.toLowerCase()} inspection`);
+        }
 
         if (request.body.roomId) {
           const rm = await tx.inspectionRoom.findFirst({
@@ -535,7 +584,9 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           request.params.inspectionId,
           true,
         );
-        if (insp.status === 'APPROVED') throw new ConflictError('Approved inspection cannot be edited');
+        if (insp.status === 'APPROVED' || insp.status === 'SUBMITTED') {
+          throw new ConflictError(`${insp.status} inspection cannot be edited`);
+        }
 
         await tx.inspectionServiceSelection.deleteMany({
           where: { inspectionId: insp.id, tenantId: principal.tenantId! },
@@ -564,13 +615,13 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           measIds.length
             ? tx.measurement.findMany({
                 where: { id: { in: measIds }, inspectionId: insp.id, tenantId: principal.tenantId! },
-                select: { id: true },
+                select: { id: true, roomId: true },
               })
             : [],
         ]);
         const validSet = new Set(validServices.map((s) => s.id));
         const validRoomSet = new Set(validRooms.map((rm) => rm.id));
-        const validMeasSet = new Set(validMeas.map((m) => m.id));
+        const measRoomMap = new Map(validMeas.map((m) => [m.id, m.roomId]));
         for (const id of svcIds) {
           if (!validSet.has(id)) throw new ValidationError(`Invalid serviceId ${id}`);
         }
@@ -578,7 +629,12 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           if (!validRoomSet.has(id)) throw new ValidationError(`Invalid roomId ${id} for this inspection`);
         }
         for (const id of measIds) {
-          if (!validMeasSet.has(id)) throw new ValidationError(`Invalid measurementId ${id} for this inspection`);
+          if (!measRoomMap.has(id)) throw new ValidationError(`Invalid measurementId ${id} for this inspection`);
+        }
+        for (const s of request.body.selections) {
+          if (s.roomId && s.measurementId && measRoomMap.get(s.measurementId) !== s.roomId) {
+            throw new ValidationError(`measurementId ${s.measurementId} does not belong to roomId ${s.roomId}`);
+          }
         }
 
         await tx.inspectionServiceSelection.createMany({
@@ -656,6 +712,41 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           );
         }
         if (request.body.expectedVersion !== undefined && request.body.expectedVersion !== insp.version) {
+          const hasBatchItems = request.body.rooms.length > 0 || request.body.measurements.length > 0;
+          if (hasBatchItems && insp.version > request.body.expectedVersion) {
+            const [existingRooms, existingMeas] = await Promise.all([
+              request.body.rooms.length
+                ? tx.inspectionRoom.findMany({
+                    where: {
+                      inspectionId: insp.id,
+                      clientRefId: { in: request.body.rooms.map((rm) => rm.clientRefId) },
+                    },
+                    select: { clientRefId: true },
+                  })
+                : [],
+              request.body.measurements.length
+                ? tx.measurement.findMany({
+                    where: {
+                      inspectionId: insp.id,
+                      clientRefId: { in: request.body.measurements.map((m) => m.clientRefId) },
+                    },
+                    select: { clientRefId: true },
+                  })
+                : [],
+            ]);
+            if (
+              existingRooms.length === request.body.rooms.length &&
+              existingMeas.length === request.body.measurements.length
+            ) {
+              return tx.inspection.findUniqueOrThrow({
+                where: { id: insp.id },
+                include: {
+                  rooms: { orderBy: { sortOrder: 'asc' }, include: { measurements: true } },
+                  measurements: true,
+                },
+              });
+            }
+          }
           throw new ConflictError(
             `Offline sync version conflict: expected ${request.body.expectedVersion}, current ${insp.version}`,
             'OFFLINE_SYNC_CONFLICT',
@@ -700,6 +791,7 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
             count: m.count,
             directValue: m.directValue,
           });
+          validateMeasurementPayloadBounds(m, computed);
           let resolvedRoomId: string | null = null;
           if (m.roomId) {
             const rm = await tx.inspectionRoom.findFirst({
@@ -849,10 +941,14 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       assertPermission(principal, 'inspections.approve');
 
       const approved = await withTenantDb(principal.tenantId, async (tx) => {
-        const insp = await tx.inspection.findFirst({
-          where: { id: request.params.inspectionId, tenantId: principal.tenantId! },
-        });
-        if (!insp) throw new NotFoundError('Inspection not found');
+        const insp = await assertInspectionAccess(
+          tx,
+          principal.tenantId!,
+          principal.userId,
+          true,
+          request.params.inspectionId,
+          true,
+        );
         if (insp.status !== 'SUBMITTED' && insp.status !== 'REVIEW_REQUIRED') {
           throw new ConflictError(`Cannot approve inspection in status ${insp.status}`);
         }

@@ -87,11 +87,7 @@ export function QuotationsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [inspectionId, setInspectionId] = useState('');
   const [discountPercent, setDiscountPercent] = useState('0');
-  const [shareTarget, setShareTarget] = useState<{
-    quotationId: string;
-    versionNumber: number;
-    publicPath: string;
-  } | null>(null);
+  const [shareLinks, setShareLinks] = useState<Record<string, { versionNumber: number; publicPath: string }>>({});
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -128,7 +124,6 @@ export function QuotationsPage() {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
       setSelectedId(created.id);
       setShowCreate(false);
-      setShareTarget(null);
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to generate quotation'),
@@ -154,11 +149,10 @@ export function QuotationsPage() {
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
       void qc.invalidateQueries({ queryKey: ['quotation', res.quotationId] });
-      setShareTarget({
-        quotationId: res.quotationId,
-        versionNumber: res.versionNumber,
-        publicPath: res.publicPath,
-      });
+      setShareLinks((prev) => ({
+        ...prev,
+        [res.quotationId]: { versionNumber: res.versionNumber, publicPath: res.publicPath },
+      }));
       setNotice(`Quotation locked & queued. ${res.dispatchNotice}`);
       setErrorMsg(null);
     },
@@ -170,7 +164,6 @@ export function QuotationsPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
       void qc.invalidateQueries({ queryKey: ['quotation', activeId] });
-      setShareTarget(null);
       setNotice('New editable draft version created.');
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to create revision'),
@@ -178,6 +171,11 @@ export function QuotationsPage() {
 
   const openPrintableDocument = async () => {
     if (!activeId) return;
+    const win = window.open('', '_blank');
+    if (!win) {
+      setErrorMsg('Popup blocked by browser. Please allow popups to preview the quotation PDF.');
+      return;
+    }
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1';
     const token = getAccessToken();
     try {
@@ -185,25 +183,27 @@ export function QuotationsPage() {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) {
+        win.close();
         const errJson = await res.json().catch(() => null);
         setErrorMsg(errJson?.error?.message ?? `Failed to load quotation document (status ${res.status})`);
         return;
       }
       const html = await res.text();
-      const win = window.open('', '_blank');
-      if (!win) {
-        setErrorMsg('Popup blocked by browser. Please allow popups to preview the quotation PDF.');
-        return;
-      }
       win.document.write(html);
       win.document.close();
     } catch {
+      win.close();
       setErrorMsg('Unable to fetch quotation document.');
     }
   };
 
   const detail = detailQuery.data;
-  const activeVersion = detail?.versions?.[0] ?? null;
+  const activeVersion =
+    detail?.versions?.find((v) => v.versionNumber === detail.currentVersionNumber) ?? detail?.versions?.[0] ?? null;
+  const shareTarget =
+    detail && shareLinks[detail.id]
+      ? { quotationId: detail.id, ...shareLinks[detail.id]! }
+      : null;
 
   return (
     <div className="space-y-6">
@@ -300,7 +300,6 @@ export function QuotationsPage() {
               type="button"
               onClick={() => {
                 setSelectedId(q.id);
-                setShareTarget(null);
               }}
               className={`snap-card w-full p-4 text-left transition ${
                 activeId === q.id ? 'border-l-4 border-l-[#83502D] bg-[#FCF9F6]' : 'hover:border-[#DEC6B1]'

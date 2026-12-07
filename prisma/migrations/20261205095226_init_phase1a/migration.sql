@@ -437,5 +437,8 @@ ALTER TABLE "platform_tenant_billing_configs" ADD CONSTRAINT "platform_tenant_bi
 -- AddForeignKey
 ALTER TABLE "platform_tenant_invoices" ADD CONSTRAINT "platform_tenant_invoices_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
+-- CreateIndex
+CREATE UNIQUE INDEX "platform_tenant_invoices_id_tenant_id_key" ON "platform_tenant_invoices"("id", "tenant_id");
+
 -- AddForeignKey
-ALTER TABLE "platform_tenant_invoice_payments" ADD CONSTRAINT "platform_tenant_invoice_payments_platform_invoice_id_fkey" FOREIGN KEY ("platform_invoice_id") REFERENCES "platform_tenant_invoices"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "platform_tenant_invoice_payments" ADD CONSTRAINT "platform_tenant_invoice_payments_platform_invoice_id_fkey" FOREIGN KEY ("platform_invoice_id", "tenant_id") REFERENCES "platform_tenant_invoices"("id", "tenant_id") ON DELETE RESTRICT ON UPDATE CASCADE;

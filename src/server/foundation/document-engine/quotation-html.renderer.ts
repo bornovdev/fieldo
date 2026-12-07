@@ -82,7 +82,7 @@ export function renderQuotationHtml(doc: QuotationDocumentModel): string {
     .totals { margin-top: 24px; margin-left: auto; width: 320px; font-size: 13px; }
     .totals-row { display: flex; justify-content: space-between; padding: 6px 0; }
     .grand { border-top: 2px solid #111827; margin-top: 8px; padding-top: 10px; font-size: 16px; font-weight: 800; color: #83502D; }
-    .terms { margin-top: 28px; padding: 16px; background: #F9FAFB; border-radius: 12px; font-size: 12px; color: #4B5563; }
+    .terms { margin-top: 28px; padding: 16px; background: #F9FAFB; border-radius: 12px; font-size: 12px; color: #4B5563; white-space: pre-line; }
     @media print { body { background: #fff; padding: 0; } .sheet { border: none; } }
   </style>
 </head>

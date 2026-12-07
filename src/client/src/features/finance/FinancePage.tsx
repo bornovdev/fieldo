@@ -67,14 +67,15 @@ export function FinancePage() {
   });
 
   const voidMut = useMutation({
-    mutationFn: (id: string) =>
+    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
       apiRequest(`/invoices/${id}/void`, {
         method: 'POST',
-        body: { reason: 'Voided by business owner' },
+        body: { reason },
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['invoices'] });
       setNotice('Invoice voided.');
+      setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to void invoice'),
   });
@@ -95,7 +96,13 @@ export function FinancePage() {
       setNotice('Payment recorded and receipt issued.');
       setErrorMsg(null);
     },
-    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Payment error'),
+    onError: (err) => {
+      // Preserve idempotency key on unknown-outcome (network/5xx) failures; rotate on 4xx client rejections
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        setPayIdempotencyKey(crypto.randomUUID());
+      }
+      setErrorMsg(err instanceof ApiError ? err.message : 'Payment error');
+    },
   });
 
   const openInvoiceDoc = async (id: string) => {
@@ -262,8 +269,13 @@ export function FinancePage() {
                   {canVoid && inv.status !== 'VOID' && Number(inv.paidAmount) === 0 && (
                     <button
                       type="button"
-                      onClick={() => voidMut.mutate(inv.id)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#FECACA] px-3 py-1.5 text-xs font-semibold text-[#DC2626]"
+                      onClick={() => {
+                        const reason = window.prompt('Enter reason for voiding this invoice (min 3 chars):');
+                        if (!reason || reason.trim().length < 3) return;
+                        voidMut.mutate({ id: inv.id, reason: reason.trim() });
+                      }}
+                      disabled={voidMut.isPending}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#FECACA] px-3 py-1.5 text-xs font-semibold text-[#DC2626] disabled:opacity-60"
                     >
                       <Ban className="h-3.5 w-3.5" />
                       <span>Void</span>
@@ -272,13 +284,15 @@ export function FinancePage() {
                 </div>
               </div>
 
-              {inv.receipts.length > 0 && (
-                <div className="flex flex-wrap gap-2 border-t border-[#EEF0F4] pt-2.5 text-xs">
-                  {inv.receipts.map((rc) => {
-                    const isReversed = inv.payments.some(
-                      (p) => p.id === rc.paymentId && p.status === 'REVERSED',
-                    );
-                    return (
+              {inv.receipts.length > 0 && (() => {
+                const reversedPaymentIds = new Set(
+                  inv.payments.filter((p) => p.status === 'REVERSED').map((p) => p.id),
+                );
+                return (
+                  <div className="flex flex-wrap gap-2 border-t border-[#EEF0F4] pt-2.5 text-xs">
+                    {inv.receipts.map((rc) => {
+                      const isReversed = Boolean(rc.paymentId && reversedPaymentIds.has(rc.paymentId));
+                      return (
                       <span
                         key={rc.id}
                         className={`rounded-full px-2.5 py-1 font-semibold ${
@@ -293,7 +307,8 @@ export function FinancePage() {
                     );
                   })}
                 </div>
-              )}
+                );
+              })()}
             </div>
           );
         })}

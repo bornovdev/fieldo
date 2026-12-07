@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { apiRequest, getAccessToken } from '@/api/client';
+import { useAuth } from '@/app/auth-context';
 
 type ReportType = 'enquiries' | 'appointments' | 'quotations' | 'jobs' | 'finance' | 'workload';
 
@@ -15,11 +16,13 @@ const REPORT_TYPES: Array<{ id: ReportType; label: string }> = [
 ];
 
 export function ReportsPage() {
+  const { activeTenant } = useAuth();
   const [reportType, setReportType] = useState<ReportType>('finance');
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadErrors, setDownloadErrors] = useState<Partial<Record<ReportType, string>>>({});
+  const downloadError = downloadErrors[reportType] ?? null;
 
   const reportQuery = useQuery({
-    queryKey: ['report', reportType],
+    queryKey: ['report', activeTenant?.id, reportType],
     queryFn: () =>
       apiRequest<{ reportType: ReportType; rows: Array<Record<string, unknown>> }>(
         `/reports/${reportType}`,
@@ -27,16 +30,20 @@ export function ReportsPage() {
   });
 
   const downloadCsv = async () => {
-    setDownloadError(null);
+    const targetType = reportType;
+    setDownloadErrors((prev) => ({ ...prev, [targetType]: undefined }));
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1';
     const token = getAccessToken();
     try {
-      const res = await fetch(`${base}/reports/${reportType}?format=csv`, {
+      const res = await fetch(`${base}/reports/${targetType}?format=csv`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        setDownloadError(errJson?.error?.message ?? `Failed to export CSV (status ${res.status})`);
+        setDownloadErrors((prev) => ({
+          ...prev,
+          [targetType]: errJson?.error?.message ?? `Failed to export CSV (status ${res.status})`,
+        }));
         return;
       }
       const text = await res.text();
@@ -44,11 +51,11 @@ export function ReportsPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `fieldo-${reportType}-report.csv`;
+      a.download = `fieldo-${targetType}-report.csv`;
       a.click();
       URL.revokeObjectURL(url);
     } catch {
-      setDownloadError('Unable to download CSV report.');
+      setDownloadErrors((prev) => ({ ...prev, [targetType]: 'Unable to download CSV report.' }));
     }
   };
 
