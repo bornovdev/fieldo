@@ -1,0 +1,621 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Building2, Calculator, FilePlus2, IndianRupee, Plus, Receipt } from 'lucide-react';
+import { apiRequest, ApiError } from '@/api/client';
+import { StatusChip } from '@/design-system/components/StatusChip';
+
+interface TenantBillingConfig {
+  id: string;
+  billingMode: 'NONE' | 'PER_APPOINTMENT' | 'INVOICE_PERCENTAGE' | 'COMBINED';
+  perAppointmentEnabled: boolean;
+  perAppointmentFee: string;
+  invoicePercentEnabled: boolean;
+  invoicePercentageRate: string;
+  invoicePercentBasis: 'SUBTOTAL' | 'GRAND_TOTAL';
+  billingCurrency: string;
+  taxRatePercent: string;
+  notes: string | null;
+}
+
+interface PlatformUsageRow {
+  tenantId: string;
+  tenantName: string;
+  tenantSlug: string;
+  tenantStatus: string;
+  billingConfig: TenantBillingConfig | null;
+  usage: {
+    servicesTakenCount: number;
+    appointmentsCount: number;
+    billableAppointmentsCount: number;
+    customerInvoicesCount: number;
+    customerInvoicesBasisTotal: string;
+  };
+  estimatedChargeTotal: string;
+  billingCurrency: string;
+}
+
+interface PlatformInvoiceRow {
+  id: string;
+  tenantId: string;
+  invoiceNumber: string;
+  status: 'DRAFT' | 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'VOID';
+  periodStart: string;
+  periodEnd: string;
+  currency: string;
+  servicesTakenCount: number;
+  appointmentsCount: number;
+  billableAppointmentsCount: number;
+  customerInvoicesCount: number;
+  customerInvoicesBasisTotal: string;
+  subtotalAmount: string;
+  taxAmount: string;
+  totalAmount: string;
+  paidAmount: string;
+  tenant: { id: string; name: string; slug: string };
+}
+
+export function PlatformAdminPage() {
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<'usage' | 'tenants' | 'invoices'>('usage');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Create Tenant modal state
+  const [showNewTenant, setShowNewTenant] = useState(false);
+  const [newTenant, setNewTenant] = useState({
+    name: '',
+    slug: '',
+    ownerFullName: '',
+    ownerEmail: '',
+    ownerPassword: '',
+    defaultCurrency: 'INR',
+    defaultTimezone: 'Asia/Kolkata',
+  });
+
+  // Billing Config modal state
+  const [editingBilling, setEditingBilling] = useState<PlatformUsageRow | null>(null);
+  const [billingForm, setBillingForm] = useState({
+    perAppointmentEnabled: false,
+    perAppointmentFee: '0.00',
+    invoicePercentEnabled: false,
+    invoicePercentageRate: '0.00',
+    invoicePercentBasis: 'SUBTOTAL' as 'SUBTOTAL' | 'GRAND_TOTAL',
+    billingCurrency: 'INR',
+    taxRatePercent: '18.00',
+    notes: '',
+  });
+
+  // Invoice generation date range
+  const now = new Date();
+  const firstOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+    .toISOString()
+    .slice(0, 10);
+  const todayStr = now.toISOString().slice(0, 10);
+  const [periodFrom, setPeriodFrom] = useState(firstOfMonth);
+  const [periodTo, setPeriodTo] = useState(todayStr);
+
+  const usageQuery = useQuery({
+    queryKey: ['platform-usage', periodFrom, periodTo],
+    queryFn: () =>
+      apiRequest<{ tenants: PlatformUsageRow[] }>(
+        `/platform/usage?from=${encodeURIComponent(new Date(periodFrom).toISOString())}&to=${encodeURIComponent(
+          new Date(`${periodTo}T23:59:59Z`).toISOString(),
+        )}`,
+      ),
+  });
+
+  const invoicesQuery = useQuery({
+    queryKey: ['platform-invoices'],
+    queryFn: () => apiRequest<PlatformInvoiceRow[]>('/platform/invoices'),
+    enabled: tab === 'invoices',
+  });
+
+  const createTenantMut = useMutation({
+    mutationFn: (body: typeof newTenant) => apiRequest('/platform/tenants', { method: 'POST', body }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['platform-usage'] });
+      setShowNewTenant(false);
+      setNotice('Tenant onboarded successfully.');
+      setErrorMsg(null);
+    },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to create tenant'),
+  });
+
+  const saveBillingMut = useMutation({
+    mutationFn: (params: { tenantId: string; body: typeof billingForm }) =>
+      apiRequest(`/platform/tenants/${params.tenantId}/billing-config`, {
+        method: 'PUT',
+        body: params.body,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['platform-usage'] });
+      setEditingBilling(null);
+      setNotice('Tenant billing rule updated.');
+      setErrorMsg(null);
+    },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to update billing rule'),
+  });
+
+  const generateInvoiceMut = useMutation({
+    mutationFn: (tenantId: string) =>
+      apiRequest<PlatformInvoiceRow>('/platform/invoices', {
+        method: 'POST',
+        body: {
+          tenantId,
+          periodStart: new Date(periodFrom).toISOString(),
+          periodEnd: new Date(`${periodTo}T23:59:59Z`).toISOString(),
+        },
+      }),
+    onSuccess: (inv) => {
+      void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
+      setTab('invoices');
+      setNotice(`Generated draft platform invoice ${inv.invoiceNumber}`);
+      setErrorMsg(null);
+    },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to generate invoice'),
+  });
+
+  const issueInvoiceMut = useMutation({
+    mutationFn: (invoiceId: string) =>
+      apiRequest(`/platform/invoices/${invoiceId}/issue`, { method: 'POST' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
+      setNotice('Platform invoice issued.');
+    },
+  });
+
+  const payInvoiceMut = useMutation({
+    mutationFn: (inv: PlatformInvoiceRow) => {
+      const remaining = (Number(inv.totalAmount) - Number(inv.paidAmount)).toFixed(2);
+      return apiRequest(`/platform/invoices/${inv.id}/payments`, {
+        method: 'POST',
+        idempotencyKey: `plat-pay-${inv.id}-${Date.now()}`,
+        body: {
+          amount: remaining,
+          method: 'BANK_TRANSFER',
+          paidAt: new Date().toISOString(),
+        },
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
+      setNotice('Payment recorded for platform invoice.');
+    },
+  });
+
+  const openBillingEditor = (row: PlatformUsageRow) => {
+    setEditingBilling(row);
+    const c = row.billingConfig;
+    setBillingForm({
+      perAppointmentEnabled: c?.perAppointmentEnabled ?? false,
+      perAppointmentFee: c?.perAppointmentFee ?? '0.00',
+      invoicePercentEnabled: c?.invoicePercentEnabled ?? false,
+      invoicePercentageRate: c?.invoicePercentageRate ?? '0.00',
+      invoicePercentBasis: c?.invoicePercentBasis ?? 'SUBTOTAL',
+      billingCurrency: c?.billingCurrency ?? row.billingCurrency ?? 'INR',
+      taxRatePercent: c?.taxRatePercent ?? '18.00',
+      notes: c?.notes ?? '',
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-[#111827]">
+            Platform Operator Console
+          </h1>
+          <p className="text-sm text-[#6B7280]">
+            Track tenant usage (services taken, appointments, customer invoices) &amp; manage SaaS billing.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowNewTenant(true)}
+          className="inline-flex items-center gap-2 rounded-xl bg-[#83502D] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#6D4123]"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Onboard Tenant</span>
+        </button>
+      </div>
+
+      {notice && (
+        <div className="rounded-xl border border-[#C9F0D8] bg-[#E7F8EE] px-4 py-2.5 text-xs font-semibold text-[#15803D]">
+          {notice}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs font-semibold text-[#DC2626]">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF0F4] pb-3">
+        <div className="flex gap-2">
+          {[
+            { id: 'usage', label: 'Usage & Charge Rules', icon: Calculator },
+            { id: 'invoices', label: 'Platform Invoices', icon: Receipt },
+            { id: 'tenants', label: 'Tenants Directory', icon: Building2 },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id as typeof tab)}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                tab === t.id
+                  ? 'bg-[#83502D] text-white'
+                  : 'border border-[#EEF0F4] bg-white text-[#4B5563] hover:border-[#DEC6B1]'
+              }`}
+            >
+              <t.icon className="h-3.5 w-3.5" />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {tab === 'usage' && (
+          <div className="flex items-center gap-2 text-xs">
+            <input
+              type="date"
+              value={periodFrom}
+              onChange={(e) => setPeriodFrom(e.target.value)}
+              className="rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5"
+            />
+            <span className="text-[#6B7280]">to</span>
+            <input
+              type="date"
+              value={periodTo}
+              onChange={(e) => setPeriodTo(e.target.value)}
+              className="rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Onboarding Modal */}
+      {showNewTenant && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createTenantMut.mutate(newTenant);
+          }}
+          className="snap-card space-y-4 p-6"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-[#111827]">Onboard New Service Provider</h2>
+            <button
+              type="button"
+              onClick={() => setShowNewTenant(false)}
+              className="text-xs font-semibold text-[#6B7280]"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <input
+              required
+              placeholder="Business Name (e.g. CleanPro Kochi)"
+              value={newTenant.name}
+              onChange={(e) => setNewTenant({ ...newTenant, name: e.target.value })}
+              className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Slug (e.g. cleanpro-kochi)"
+              value={newTenant.slug}
+              onChange={(e) => setNewTenant({ ...newTenant, slug: e.target.value })}
+              className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+            />
+            <input
+              required
+              placeholder="Owner Full Name"
+              value={newTenant.ownerFullName}
+              onChange={(e) => setNewTenant({ ...newTenant, ownerFullName: e.target.value })}
+              className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+            />
+            <input
+              required
+              type="email"
+              placeholder="Owner Email"
+              value={newTenant.ownerEmail}
+              onChange={(e) => setNewTenant({ ...newTenant, ownerEmail: e.target.value })}
+              className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+            />
+            <input
+              required
+              type="password"
+              minLength={8}
+              placeholder="Initial Owner Password (min 8 chars)"
+              value={newTenant.ownerPassword}
+              onChange={(e) => setNewTenant({ ...newTenant, ownerPassword: e.target.value })}
+              className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm sm:col-span-2"
+            />
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={createTenantMut.isPending}
+              className="rounded-xl bg-[#83502D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#6D4123]"
+            >
+              {createTenantMut.isPending ? 'Creating...' : 'Create Tenant'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Billing Rule Modal */}
+      {editingBilling && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveBillingMut.mutate({ tenantId: editingBilling.tenantId, body: billingForm });
+          }}
+          className="snap-card space-y-4 border-2 border-[#DEC6B1] p-6"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-[#111827]">
+                Billing Rule — {editingBilling.tenantName}
+              </h2>
+              <p className="text-xs text-[#6B7280]">
+                Enable per-appointment flat fee, customer invoice percentage, or both.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingBilling(null)}
+              className="text-xs font-semibold text-[#6B7280]"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="rounded-xl border border-[#EEF0F4] p-4 space-y-3">
+              <label className="flex items-center gap-2 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={billingForm.perAppointmentEnabled}
+                  onChange={(e) =>
+                    setBillingForm({ ...billingForm, perAppointmentEnabled: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-[#83502D]"
+                />
+                <span>Charge Per Appointment</span>
+              </label>
+              <div>
+                <label className="mb-1 block text-xs text-[#6B7280]">Fee per appointment</label>
+                <input
+                  value={billingForm.perAppointmentFee}
+                  onChange={(e) =>
+                    setBillingForm({ ...billingForm, perAppointmentFee: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#EEF0F4] p-4 space-y-3">
+              <label className="flex items-center gap-2 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={billingForm.invoicePercentEnabled}
+                  onChange={(e) =>
+                    setBillingForm({ ...billingForm, invoicePercentEnabled: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-[#83502D]"
+                />
+                <span>Charge % of Customer Invoice Value</span>
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-xs text-[#6B7280]">Percentage (%)</label>
+                  <input
+                    value={billingForm.invoicePercentageRate}
+                    onChange={(e) =>
+                      setBillingForm({ ...billingForm, invoicePercentageRate: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-[#6B7280]">Basis</label>
+                  <select
+                    value={billingForm.invoicePercentBasis}
+                    onChange={(e) =>
+                      setBillingForm({
+                        ...billingForm,
+                        invoicePercentBasis: e.target.value as 'SUBTOTAL' | 'GRAND_TOTAL',
+                      })
+                    }
+                    className="w-full rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-2 text-sm"
+                  >
+                    <option value="SUBTOTAL">Subtotal</option>
+                    <option value="GRAND_TOTAL">Grand Total</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs text-[#6B7280]">Currency</label>
+              <input
+                value={billingForm.billingCurrency}
+                onChange={(e) => setBillingForm({ ...billingForm, billingCurrency: e.target.value })}
+                className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#6B7280]">Tax Rate (%)</label>
+              <input
+                value={billingForm.taxRatePercent}
+                onChange={(e) => setBillingForm({ ...billingForm, taxRatePercent: e.target.value })}
+                className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#6B7280]">Notes</label>
+              <input
+                value={billingForm.notes}
+                onChange={(e) => setBillingForm({ ...billingForm, notes: e.target.value })}
+                className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={saveBillingMut.isPending}
+              className="rounded-xl bg-[#83502D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#6D4123]"
+            >
+              {saveBillingMut.isPending ? 'Saving...' : 'Save Billing Rule'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Usage & Charge Rules Table */}
+      {(tab === 'usage' || tab === 'tenants') && (
+        <div className="snap-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[#EEF0F4] bg-[#F9FAFB] text-xs font-semibold uppercase text-[#6B7280]">
+                <tr>
+                  <th className="px-5 py-3.5">Tenant</th>
+                  <th className="px-5 py-3.5">Services Taken</th>
+                  <th className="px-5 py-3.5">Appointments</th>
+                  <th className="px-5 py-3.5">Customer Invoices</th>
+                  <th className="px-5 py-3.5">Charge Rule</th>
+                  <th className="px-5 py-3.5">Est. Fee</th>
+                  <th className="px-5 py-3.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF0F4]">
+                {(usageQuery.data?.tenants ?? []).map((row) => (
+                  <tr key={row.tenantId} className="hover:bg-[#FAFAFC]">
+                    <td className="px-5 py-4">
+                      <div className="font-semibold text-[#111827]">{row.tenantName}</div>
+                      <div className="text-xs text-[#6B7280]">{row.tenantSlug}</div>
+                    </td>
+                    <td className="px-5 py-4 font-semibold">{row.usage.servicesTakenCount}</td>
+                    <td className="px-5 py-4">
+                      <span className="font-semibold">{row.usage.billableAppointmentsCount}</span>
+                      <span className="text-xs text-[#6B7280]"> / {row.usage.appointmentsCount}</span>
+                    </td>
+                    <td className="px-5 py-4">
+                      <div className="font-semibold">{row.usage.customerInvoicesCount}</div>
+                      <div className="text-xs text-[#6B7280]">
+                        {row.billingCurrency} {row.usage.customerInvoicesBasisTotal}
+                      </div>
+                    </td>
+                    <td className="px-5 py-4">
+                      <StatusChip
+                        label={row.billingConfig?.billingMode ?? 'NONE'}
+                        tone={row.billingConfig?.billingMode === 'NONE' ? 'slate' : 'orange'}
+                      />
+                    </td>
+                    <td className="px-5 py-4 font-bold text-[#111827]">
+                      {row.billingCurrency} {row.estimatedChargeTotal}
+                    </td>
+                    <td className="px-5 py-4 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => openBillingEditor(row)}
+                        className="rounded-lg border border-[#E5E7EB] px-2.5 py-1 text-xs font-semibold text-[#374151] hover:border-[#DEC6B1] hover:text-[#6D4123]"
+                      >
+                        Set Rule
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => generateInvoiceMut.mutate(row.tenantId)}
+                        disabled={
+                          !row.billingConfig ||
+                          row.billingConfig.billingMode === 'NONE' ||
+                          generateInvoiceMut.isPending
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#F5EBE1] px-2.5 py-1 text-xs font-semibold text-[#6D4123] hover:bg-[#E6D3C1] disabled:opacity-40"
+                      >
+                        <FilePlus2 className="h-3.5 w-3.5" />
+                        <span>Bill Period</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Platform Invoices Table */}
+      {tab === 'invoices' && (
+        <div className="snap-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[#EEF0F4] bg-[#F9FAFB] text-xs font-semibold uppercase text-[#6B7280]">
+                <tr>
+                  <th className="px-5 py-3.5">Invoice #</th>
+                  <th className="px-5 py-3.5">Tenant</th>
+                  <th className="px-5 py-3.5">Period</th>
+                  <th className="px-5 py-3.5">Total / Paid</th>
+                  <th className="px-5 py-3.5">Status</th>
+                  <th className="px-5 py-3.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF0F4]">
+                {(invoicesQuery.data ?? []).map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="px-5 py-4 font-semibold">{inv.invoiceNumber}</td>
+                    <td className="px-5 py-4">{inv.tenant.name}</td>
+                    <td className="px-5 py-4 text-xs text-[#6B7280]">
+                      {inv.periodStart.slice(0, 10)} → {inv.periodEnd.slice(0, 10)}
+                    </td>
+                    <td className="px-5 py-4">
+                      <div className="font-bold">
+                        {inv.currency} {inv.totalAmount}
+                      </div>
+                      <div className="text-xs text-[#6B7280]">
+                        Paid: {inv.currency} {inv.paidAmount}
+                      </div>
+                    </td>
+                    <td className="px-5 py-4">
+                      <StatusChip
+                        label={inv.status}
+                        tone={inv.status === 'PAID' ? 'green' : inv.status === 'VOID' ? 'slate' : 'orange'}
+                      />
+                    </td>
+                    <td className="px-5 py-4 text-right space-x-2">
+                      {inv.status === 'DRAFT' && (
+                        <button
+                          type="button"
+                          onClick={() => issueInvoiceMut.mutate(inv.id)}
+                          className="rounded-lg bg-[#83502D] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#6D4123]"
+                        >
+                          Issue
+                        </button>
+                      )}
+                      {(inv.status === 'ISSUED' || inv.status === 'PARTIALLY_PAID') && (
+                        <button
+                          type="button"
+                          onClick={() => payInvoiceMut.mutate(inv)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#E7F8EE] px-2.5 py-1 text-xs font-semibold text-[#15803D]"
+                        >
+                          <IndianRupee className="h-3 w-3" />
+                          <span>Mark Paid</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

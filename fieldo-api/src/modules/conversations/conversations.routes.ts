@@ -1,0 +1,150 @@
+import type { FastifyInstance } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import { authenticateRequest, requirePrincipal } from '../../app/middleware/authentication.js';
+import { assertPermission } from '../../foundation/authorization/policy.js';
+import { ForbiddenError, NotFoundError } from '../../foundation/errors/app-error.js';
+import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
+import { PlaceholderWhatsAppGatewayAdapter } from '../whatsapp/whatsapp.placeholder.js';
+
+const whatsappGateway = new PlaceholderWhatsAppGatewayAdapter();
+
+export async function registerConversationRoutes(app: FastifyInstance): Promise<void> {
+  const r = app.withTypeProvider<ZodTypeProvider>();
+
+  r.get(
+    '/conversations',
+    {
+      preHandler: authenticateRequest,
+      schema: {
+        tags: ['Conversations'],
+        summary: 'List tenant-scoped customer conversations',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const principal = requirePrincipal(request);
+      if (!principal.tenantId) throw new ForbiddenError('Tenant context required');
+      assertPermission(principal, 'enquiries.read_all');
+
+      const items = await withTenantDb(principal.tenantId, (tx) =>
+        tx.conversation.findMany({
+          where: { tenantId: principal.tenantId! },
+          include: {
+            customer: { select: { id: true, fullName: true, phoneE164: true } },
+            messages: { orderBy: { createdAt: 'desc' }, take: 1 },
+          },
+          orderBy: { updatedAt: 'desc' },
+        }),
+      );
+
+      return reply.status(200).send({ data: items, meta: { requestId: request.id } });
+    },
+  );
+
+  r.get(
+    '/conversations/:conversationId/messages',
+    {
+      preHandler: authenticateRequest,
+      schema: {
+        tags: ['Conversations'],
+        summary: 'List messages in a tenant-scoped conversation',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ conversationId: z.string().uuid() }),
+      },
+    },
+    async (request, reply) => {
+      const principal = requirePrincipal(request);
+      if (!principal.tenantId) throw new ForbiddenError('Tenant context required');
+      assertPermission(principal, 'enquiries.read_all');
+
+      const messages = await withTenantDb(principal.tenantId, async (tx) => {
+        const conv = await tx.conversation.findFirst({
+          where: { id: request.params.conversationId, tenantId: principal.tenantId! },
+        });
+        if (!conv) throw new NotFoundError('Conversation not found');
+
+        return tx.message.findMany({
+          where: { conversationId: conv.id, tenantId: principal.tenantId! },
+          orderBy: { createdAt: 'asc' },
+        });
+      });
+
+      return reply.status(200).send({ data: messages, meta: { requestId: request.id } });
+    },
+  );
+
+  r.post(
+    '/conversations/:conversationId/messages',
+    {
+      preHandler: authenticateRequest,
+      schema: {
+        tags: ['Conversations'],
+        summary: 'Queue an outbound reply via WhatsAppGatewayPort (placeholder until external WA app is wired)',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ conversationId: z.string().uuid() }),
+        body: z.object({
+          body: z.string().min(1).max(2000),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const principal = requirePrincipal(request);
+      if (!principal.tenantId) throw new ForbiddenError('Tenant context required');
+      assertPermission(principal, 'enquiries.write');
+
+      const result = await withTenantDb(principal.tenantId, async (tx) => {
+        const conv = await tx.conversation.findFirst({
+          where: { id: request.params.conversationId, tenantId: principal.tenantId! },
+          include: { customer: true },
+        });
+        if (!conv) throw new NotFoundError('Conversation not found');
+
+        const dispatch = await whatsappGateway.sendTextMessage({
+          tenantId: principal.tenantId!,
+          phoneNumberId: 'PENDING_EXTERNAL_SETUP',
+          recipientPhoneE164: conv.customer.phoneE164,
+          body: request.body.body,
+          correlationId: request.id,
+        });
+
+        const msg = await tx.message.create({
+          data: {
+            tenantId: principal.tenantId!,
+            conversationId: conv.id,
+            direction: 'OUTBOUND',
+            messageType: 'TEXT',
+            body: request.body.body,
+            deliveryStatus: dispatch.status,
+            createdByUserId: principal.userId,
+          },
+        });
+
+        await tx.conversation.update({
+          where: { id: conv.id },
+          data: { lastMessageAt: new Date() },
+        });
+
+        await tx.notificationOutbox.create({
+          data: {
+            tenantId: principal.tenantId!,
+            channel: 'WHATSAPP',
+            eventType: 'CONVERSATION_OUTBOUND_TEXT',
+            payloadJson: {
+              conversationId: conv.id,
+              messageId: msg.id,
+              recipientPhoneE164: conv.customer.phoneE164,
+            } as Prisma.InputJsonValue,
+            status: 'PENDING_PROVIDER_INTEGRATION',
+            correlationId: request.id,
+          },
+        });
+
+        return { message: msg, dispatchNotice: dispatch.notice };
+      });
+
+      return reply.status(201).send({ data: result, meta: { requestId: request.id } });
+    },
+  );
+}

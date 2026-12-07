@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-brand-50: #FCF8F4;
+  --color-brand-100: #F3E7DC;
+  --color-brand-200: #DEC6B1;
+  --color-brand-500: #83502D;
+  --color-brand-600: #6D4123;
+  --color-brand-700: #57331B;
+  --color-surface-canvas: #f7f8fa;
+  --color-surface-card: #ffffff;
+  --color-surface-warm: #FAF4EE;
+  --color-border-subtle: #eef0f4;
+  --color-ink-primary: #111827;
+  --color-ink-secondary: #6b7280;
+  --color-ink-muted: #9ca3af;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-surface-canvas);
+    color: var(--color-ink-primary);
+  }
+}
+
+.snap-card {
+  background-color: #ffffff;
+  border: 1px solid #eef0f4;
+  border-radius: 16px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+.snap-card-warm {
+  background-color: #FAF4EE;
+  border: 1px solid #E6D3C1;
+  border-radius: 16px;
+}
