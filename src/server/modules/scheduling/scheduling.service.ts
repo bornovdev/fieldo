@@ -1,0 +1,197 @@
+import type { Prisma } from '@prisma/client';
+import { ConflictError } from '../../foundation/errors/app-error.js';
+
+/**
+ * Acquires a transaction-scoped advisory lock on a supervisor's UUID so concurrent
+ * requests cannot double-book the same supervisor.
+ */
+export async function lockSupervisorSchedule(
+  tx: Prisma.TransactionClient,
+  supervisorTenantUserId: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${supervisorTenantUserId}))`;
+}
+
+/**
+ * Checks whether a supervisor has overlapping non-cancelled appointments (including buffer)
+ * or approved unavailability blocks in [start, end].
+ */
+export async function findSupervisorConflicts(params: {
+  tx: Prisma.TransactionClient;
+  tenantId: string;
+  supervisorTenantUserId: string;
+  start: Date;
+  end: Date;
+  bufferMinutes: number;
+  excludeAppointmentId?: string;
+}) {
+  const { tx, tenantId, supervisorTenantUserId, start, end, bufferMinutes, excludeAppointmentId } = params;
+  const bufferedStart = new Date(start.getTime() - bufferMinutes * 60_000);
+  const bufferedEnd = new Date(end.getTime() + bufferMinutes * 60_000);
+
+  const overlappingAppointments = await tx.appointment.findMany({
+    where: {
+      tenantId,
+      assignedSupervisorId: supervisorTenantUserId,
+      status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+      ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+      scheduledStart: { lt: bufferedEnd },
+      scheduledEnd: { gt: bufferedStart },
+    },
+    select: {
+      id: true,
+      appointmentNumber: true,
+      scheduledStart: true,
+      scheduledEnd: true,
+      status: true,
+    },
+  });
+
+  const unavailability = await tx.staffUnavailability.findMany({
+    where: {
+      tenantId,
+      tenantUserId: supervisorTenantUserId,
+      startsAt: { lt: end },
+      endsAt: { gt: start },
+    },
+    select: { id: true, startsAt: true, endsAt: true, reason: true },
+  });
+
+  return {
+    hasConflict: overlappingAppointments.length > 0 || unavailability.length > 0,
+    overlappingAppointments,
+    unavailability,
+  };
+}
+
+/**
+ * Computes deterministic auto-assignment ranking among active supervisors with zero conflicts.
+ * Ranked by fewer active assignments in the target day, tie-broken deterministically by ID.
+ */
+export async function pickAutoAssignedSupervisor(params: {
+  tx: Prisma.TransactionClient;
+  tenantId: string;
+  start: Date;
+  end: Date;
+  bufferMinutes: number;
+  excludeAppointmentId?: string;
+}): Promise<{
+  selectedSupervisorId: string | null;
+  candidates: Array<{ tenantUserId: string; fullName: string; dayWorkload: number }>;
+}> {
+  const { tx, tenantId, start, end, bufferMinutes, excludeAppointmentId } = params;
+
+  const supervisors = await tx.tenantUser.findMany({
+    where: {
+      tenantId,
+      isActive: true,
+      role: { code: 'SUPERVISOR' },
+      user: { isActive: true },
+    },
+    include: { user: { select: { fullName: true } } },
+    orderBy: { id: 'asc' },
+  });
+
+  const IST_OFFSET_MS = 330 * 60_000;
+  const istShifted = new Date(start.getTime() + IST_OFFSET_MS);
+  const dayStart = new Date(
+    Date.UTC(istShifted.getUTCFullYear(), istShifted.getUTCMonth(), istShifted.getUTCDate(), 0, 0, 0) - IST_OFFSET_MS,
+  );
+  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60_000);
+
+  if (supervisors.length === 0) {
+    return { selectedSupervisorId: null, candidates: [] };
+  }
+
+  const supIds = supervisors.map((s) => s.id);
+  const bufferedStart = new Date(start.getTime() - bufferMinutes * 60_000);
+  const bufferedEnd = new Date(end.getTime() + bufferMinutes * 60_000);
+
+  const [overlappingAppts, unavailBlocks, workloadGroups] = await Promise.all([
+    tx.appointment.findMany({
+      where: {
+        tenantId,
+        assignedSupervisorId: { in: supIds },
+        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+        scheduledStart: { lt: bufferedEnd },
+        scheduledEnd: { gt: bufferedStart },
+      },
+      select: { assignedSupervisorId: true },
+    }),
+    tx.staffUnavailability.findMany({
+      where: {
+        tenantId,
+        tenantUserId: { in: supIds },
+        startsAt: { lt: end },
+        endsAt: { gt: start },
+      },
+      select: { tenantUserId: true },
+    }),
+    tx.appointment.groupBy({
+      by: ['assignedSupervisorId'],
+      where: {
+        tenantId,
+        assignedSupervisorId: { in: supIds },
+        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        scheduledStart: { gte: dayStart, lt: dayEnd },
+      },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const busyIds = new Set<string>();
+  for (const a of overlappingAppts) {
+    if (a.assignedSupervisorId) busyIds.add(a.assignedSupervisorId);
+  }
+  for (const u of unavailBlocks) {
+    busyIds.add(u.tenantUserId);
+  }
+  const workloadMap = new Map<string, number>();
+  for (const g of workloadGroups) {
+    if (g.assignedSupervisorId) workloadMap.set(g.assignedSupervisorId, g._count._all);
+  }
+
+  const eligible = supervisors
+    .filter((sup) => !busyIds.has(sup.id))
+    .map((sup) => ({
+      tenantUserId: sup.id,
+      fullName: sup.user.fullName,
+      dayWorkload: workloadMap.get(sup.id) ?? 0,
+    }));
+
+  eligible.sort((a, b) => a.dayWorkload - b.dayWorkload || a.tenantUserId.localeCompare(b.tenantUserId));
+
+  return {
+    selectedSupervisorId: eligible[0]?.tenantUserId ?? null,
+    candidates: eligible,
+  };
+}
+
+export async function assertOrOverrideSupervisorAvailability(params: {
+  tx: Prisma.TransactionClient;
+  tenantId: string;
+  supervisorTenantUserId: string;
+  start: Date;
+  end: Date;
+  bufferMinutes: number;
+  allowConflictOverride?: boolean;
+  overrideReason?: string;
+  excludeAppointmentId?: string;
+}): Promise<{ overridden: boolean }> {
+  await lockSupervisorSchedule(params.tx, params.supervisorTenantUserId);
+  const conflicts = await findSupervisorConflicts(params);
+
+  if (conflicts.hasConflict) {
+    if (params.allowConflictOverride && params.overrideReason?.trim()) {
+      return { overridden: true };
+    }
+    throw new ConflictError(
+      'Supervisor has an overlapping appointment or unavailability block in this time slot',
+      'SUPERVISOR_SCHEDULE_CONFLICT',
+      conflicts,
+    );
+  }
+
+  return { overridden: false };
+}
