@@ -349,7 +349,7 @@ ALTER TABLE "services" ADD CONSTRAINT "services_tenant_id_fkey" FOREIGN KEY ("te
 ALTER TABLE "services" ADD CONSTRAINT "services_category_id_fkey" FOREIGN KEY ("tenant_id", "category_id") REFERENCES "service_categories"("tenant_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "services" ADD CONSTRAINT "services_checklist_template_id_fkey" FOREIGN KEY ("tenant_id", "checklist_template_id") REFERENCES "checklist_templates"("tenant_id", "id") ON DELETE SET NULL ("checklist_template_id") ON UPDATE CASCADE;
+ALTER TABLE "services" ADD CONSTRAINT "services_checklist_template_id_fkey" FOREIGN KEY ("checklist_template_id") REFERENCES "checklist_templates"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "service_price_versions" ADD CONSTRAINT "service_price_versions_service_id_fkey" FOREIGN KEY ("tenant_id", "service_id") REFERENCES "services"("tenant_id", "id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -379,10 +379,10 @@ ALTER TABLE "enquiries" ADD CONSTRAINT "enquiries_tenant_id_fkey" FOREIGN KEY ("
 ALTER TABLE "enquiries" ADD CONSTRAINT "enquiries_customer_id_fkey" FOREIGN KEY ("tenant_id", "customer_id") REFERENCES "customers"("tenant_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "enquiries" ADD CONSTRAINT "enquiries_site_id_fkey" FOREIGN KEY ("tenant_id", "site_id") REFERENCES "customer_sites"("tenant_id", "id") ON DELETE SET NULL ("site_id") ON UPDATE CASCADE;
+ALTER TABLE "enquiries" ADD CONSTRAINT "enquiries_site_id_fkey" FOREIGN KEY ("site_id") REFERENCES "customer_sites"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "enquiries" ADD CONSTRAINT "enquiries_conversation_id_fkey" FOREIGN KEY ("tenant_id", "conversation_id") REFERENCES "conversations"("tenant_id", "id") ON DELETE SET NULL ("conversation_id") ON UPDATE CASCADE;
+ALTER TABLE "enquiries" ADD CONSTRAINT "enquiries_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "conversations"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "notification_outbox" ADD CONSTRAINT "notification_outbox_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;

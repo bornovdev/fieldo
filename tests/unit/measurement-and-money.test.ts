@@ -67,6 +67,10 @@ describe('Decimal-Safe Money & Platform Billing Calculations', () => {
 
     // 20 * 50 = 1000.00; 2.5% of 100000 = 2500.00; subtotal = 3500.00; 18% GST = 630.00; total = 4130.00
     expect(preview.lineItems).toHaveLength(2);
+    const appointmentLine = preview.lineItems.find((line) => line.code === 'PER_APPOINTMENT_FEE');
+    const invoicePercentLine = preview.lineItems.find((line) => line.code === 'INVOICE_PERCENTAGE_FEE');
+    expect(appointmentLine?.amount).toBe('1000.00');
+    expect(invoicePercentLine?.amount).toBe('2500.00');
     expect(preview.subtotalAmount).toBe('3500.00');
     expect(preview.taxAmount).toBe('630.00');
     expect(preview.totalAmount).toBe('4130.00');

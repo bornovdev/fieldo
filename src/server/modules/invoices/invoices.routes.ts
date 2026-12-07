@@ -7,7 +7,7 @@ import { authenticateRequest, requirePrincipal } from '../../app/middleware/auth
 import { assertPermission } from '../../foundation/authorization/policy.js';
 import { recordAudit } from '../../foundation/audit/audit.service.js';
 import { renderQuotationHtml } from '../../foundation/document-engine/quotation-html.renderer.js';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../foundation/errors/app-error.js';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../foundation/errors/app-error.js';
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import { roundMoney } from '../../shared-domain/money/money.js';
 import { PlaceholderWhatsAppGatewayAdapter } from '../whatsapp/whatsapp.placeholder.js';
@@ -163,6 +163,10 @@ export async function registerInvoiceRoutes(app: FastifyInstance): Promise<void>
           });
         }
 
+        if (total.gt('999999999999.99')) {
+          throw new ValidationError('Invoice total exceeds DECIMAL(14,2) bounds');
+        }
+
         const created = await tx.invoice.create({
           data: {
             tenantId: principal.tenantId!,
@@ -219,7 +223,7 @@ export async function registerInvoiceRoutes(app: FastifyInstance): Promise<void>
       assertPermission(principal, 'invoices.issue');
 
       const result = await withTenantDb(principal.tenantId, async (tx) => {
-        await tx.$executeRaw`SELECT 1 FROM invoices WHERE id = ${request.params.invoiceId}::uuid FOR UPDATE`;
+        await tx.$executeRaw`SELECT 1 FROM invoices WHERE id = ${request.params.invoiceId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const inv = await tx.invoice.findFirst({
           where: { id: request.params.invoiceId, tenantId: principal.tenantId! },
         });
@@ -232,9 +236,10 @@ export async function registerInvoiceRoutes(app: FastifyInstance): Promise<void>
           where: { id: inv.customerId, tenantId: principal.tenantId! },
         });
 
+        const isZeroTotal = new Decimal(inv.totalAmount.toString()).lte(0);
         const issued = await tx.invoice.update({
           where: { id: inv.id },
-          data: { status: 'ISSUED', issuedAt: new Date() },
+          data: { status: isZeroTotal ? 'PAID' : 'ISSUED', issuedAt: new Date() },
         });
 
         const dispatch = await whatsappGateway.sendDocumentMessage({

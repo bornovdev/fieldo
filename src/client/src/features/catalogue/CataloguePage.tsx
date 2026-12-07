@@ -59,20 +59,22 @@ export function CataloguePage() {
   });
 
   const categoriesQuery = useQuery({
-    queryKey: ['service-categories'],
+    queryKey: ['service-categories', activeTenant?.id],
     queryFn: () => apiRequest<ServiceCategory[]>('/service-categories'),
   });
 
   const servicesQuery = useQuery({
-    queryKey: ['services'],
+    queryKey: ['services', activeTenant?.id],
     queryFn: () => apiRequest<ServiceItem[]>('/services'),
   });
 
   const templatesQuery = useQuery({
-    queryKey: ['room-templates'],
+    queryKey: ['room-templates', activeTenant?.id],
     queryFn: () => apiRequest<RoomTemplate[]>('/room-templates'),
     enabled: tab === 'templates',
   });
+
+  const resolvedCategoryId = form.categoryId || categoriesQuery.data?.[0]?.id || '';
 
   const createServiceMut = useMutation({
     mutationFn: () =>
@@ -80,11 +82,11 @@ export function CataloguePage() {
         method: 'POST',
         body: {
           ...form,
-          categoryId: form.categoryId || categoriesQuery.data?.[0]?.id,
+          categoryId: resolvedCategoryId,
         },
       }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['services'] });
+      void qc.invalidateQueries({ queryKey: ['services', activeTenant?.id] });
       setShowAdd(false);
       setErrorMsg(null);
     },
@@ -92,14 +94,14 @@ export function CataloguePage() {
   });
 
   const updateRateMut = useMutation({
-    mutationFn: () =>
-      apiRequest(`/services/${rateEditService!.id}`, {
+    mutationFn: (serviceId: string) =>
+      apiRequest(`/services/${serviceId}`, {
         method: 'PATCH',
         body: { defaultRate: newRate, rateChangeReason: rateReason || 'Rate revision' },
       }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['services'] });
-      setRateEditService(null);
+    onSuccess: (_res, serviceId) => {
+      void qc.invalidateQueries({ queryKey: ['services', activeTenant?.id] });
+      setRateEditService((cur) => (cur?.id === serviceId ? null : cur));
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to update rate'),
@@ -196,7 +198,19 @@ export function CataloguePage() {
             />
             <select
               value={form.measurementType}
-              onChange={(e) => setForm({ ...form, measurementType: e.target.value })}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                const unitDefaults: Record<string, { inputUnit: string; billingUnit: string }> = {
+                  AREA: { inputUnit: 'ft', billingUnit: 'sq_ft' },
+                  VOLUME: { inputUnit: 'ft', billingUnit: 'cu_ft' },
+                  PERIMETER: { inputUnit: 'ft', billingUnit: 'ft' },
+                  COUNT: { inputUnit: 'unit', billingUnit: 'unit' },
+                  DIRECT_AREA: { inputUnit: 'sq_ft', billingUnit: 'sq_ft' },
+                  FIXED_QUANTITY: { inputUnit: 'unit', billingUnit: 'unit' },
+                };
+                const defaults = unitDefaults[nextType] ?? { inputUnit: form.inputUnit, billingUnit: form.billingUnit };
+                setForm({ ...form, measurementType: nextType, ...defaults });
+              }}
               className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-sm"
             >
               <option value="AREA">AREA (Length × Breadth)</option>
@@ -244,11 +258,16 @@ export function CataloguePage() {
               <option value="PER_ITEM">Per Item</option>
             </select>
           </div>
+          {categoriesQuery.isSuccess && (categoriesQuery.data ?? []).length === 0 && (
+            <div className="rounded-xl border border-[#E6D3C1] bg-[#FAF4EE] px-3 py-2 text-xs text-[#6D4123]">
+              No service categories exist yet. Create a service category before creating a service.
+            </div>
+          )}
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={createServiceMut.isPending}
-              className="rounded-xl bg-[#83502D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#6D4123]"
+              disabled={createServiceMut.isPending || !resolvedCategoryId}
+              className="rounded-xl bg-[#83502D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#6D4123] disabled:opacity-50"
             >
               {createServiceMut.isPending ? 'Saving...' : 'Create Service'}
             </button>
@@ -260,7 +279,8 @@ export function CataloguePage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            updateRateMut.mutate();
+            if (!rateEditService) return;
+            updateRateMut.mutate(rateEditService.id);
           }}
           className="snap-card border-2 border-[#DEC6B1] p-5 space-y-3"
         >
@@ -309,6 +329,18 @@ export function CataloguePage() {
       )}
 
       {tab === 'services' ? (
+        servicesQuery.isError && !servicesQuery.data ? (
+          <div className="snap-card flex flex-col items-center gap-3 p-8 text-center">
+            <p className="text-sm font-medium text-[#DC2626]">Failed to load services.</p>
+            <button
+              type="button"
+              onClick={() => void servicesQuery.refetch()}
+              className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
         <div className="snap-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -366,6 +398,18 @@ export function CataloguePage() {
               </tbody>
             </table>
           </div>
+        </div>
+        )
+      ) : templatesQuery.isError && !templatesQuery.data ? (
+        <div className="snap-card flex flex-col items-center gap-3 p-8 text-center">
+          <p className="text-sm font-medium text-[#DC2626]">Failed to load room templates.</p>
+          <button
+            type="button"
+            onClick={() => void templatesQuery.refetch()}
+            className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+          >
+            Retry
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

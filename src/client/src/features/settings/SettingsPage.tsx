@@ -80,24 +80,24 @@ export function SettingsPage() {
   }, [activeTenant?.id]);
 
   const profileQuery = useQuery({
-    queryKey: ['tenant-profile'],
+    queryKey: ['tenant-profile', activeTenant?.id],
     queryFn: () => apiRequest<TenantProfileResponse>('/tenant/profile'),
   });
 
   const waQuery = useQuery({
-    queryKey: ['tenant-whatsapp'],
+    queryKey: ['tenant-whatsapp', activeTenant?.id],
     queryFn: () => apiRequest<WhatsAppStatusResponse>('/tenant/whatsapp-integration'),
     enabled: tab === 'whatsapp',
   });
 
   const billsQuery = useQuery({
-    queryKey: ['tenant-platform-bills'],
+    queryKey: ['tenant-platform-bills', activeTenant?.id],
     queryFn: () => apiRequest<PlatformBill[]>('/tenant/platform-invoices'),
     enabled: tab === 'billing' && canSeePlatformBills,
   });
 
   const auditQuery = useQuery({
-    queryKey: ['tenant-audit'],
+    queryKey: ['tenant-audit', activeTenant?.id],
     queryFn: () => apiRequest<AuditLogItem[]>('/audit-logs?limit=30'),
     enabled: tab === 'audit' && canSeeAudit,
   });
@@ -136,20 +136,24 @@ export function SettingsPage() {
   }, [profileQuery.data, isFormDirty]);
 
   const updateMutation = useMutation({
-    mutationFn: (body: Record<string, unknown>) =>
-      apiRequest<TenantProfileResponse['settings']>('/tenant/settings', { method: 'PATCH', body }),
-    onSuccess: (updatedSettings) => {
-      setIsFormDirty(false);
-      qc.setQueryData<TenantProfileResponse>(['tenant-profile'], (prev) =>
+    mutationFn: (vars: { tenantId: string | undefined; body: Record<string, unknown> }) =>
+      apiRequest<TenantProfileResponse['settings']>('/tenant/settings', { method: 'PATCH', body: vars.body }),
+    onSuccess: (updatedSettings, vars) => {
+      qc.setQueryData<TenantProfileResponse>(['tenant-profile', vars.tenantId], (prev) =>
         prev ? { ...prev, settings: updatedSettings } : prev,
       );
-      void qc.invalidateQueries({ queryKey: ['tenant-profile'] });
-      setSavedNotice('Settings saved');
-      setErrorMsg(null);
-      setTimeout(() => setSavedNotice(null), 3000);
+      void qc.invalidateQueries({ queryKey: ['tenant-profile', vars.tenantId] });
+      if (vars.tenantId === activeTenant?.id) {
+        setIsFormDirty(false);
+        setSavedNotice('Settings saved');
+        setErrorMsg(null);
+        setTimeout(() => setSavedNotice(null), 3000);
+      }
     },
-    onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Failed to save settings');
+    onError: (err, vars) => {
+      if (vars.tenantId === activeTenant?.id) {
+        setErrorMsg(err instanceof ApiError ? err.message : 'Failed to save settings');
+      }
     },
   });
 
@@ -192,7 +196,7 @@ export function SettingsPage() {
       payload.supervisorCanRecordPayment = form.supervisorCanRecordPayment;
     }
     if (Object.keys(payload).length === 0) return;
-    updateMutation.mutate(payload);
+    updateMutation.mutate({ tenantId: activeTenant?.id, body: payload });
   };
 
   return (
@@ -265,77 +269,109 @@ export function SettingsPage() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+              <label htmlFor="settings-business-name" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                 Business Display Name
               </label>
               <input
+                id="settings-business-name"
                 disabled={!canWrite}
                 value={form.businessDisplayName}
-                onChange={(e) => setForm({ ...form, businessDisplayName: e.target.value })}
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, businessDisplayName: e.target.value });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Support Email</label>
+              <label htmlFor="settings-support-email" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Support Email
+              </label>
               <input
+                id="settings-support-email"
                 disabled={!canWrite}
                 value={form.supportEmail}
-                onChange={(e) => setForm({ ...form, supportEmail: e.target.value })}
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, supportEmail: e.target.value });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Support Phone</label>
+              <label htmlFor="settings-support-phone" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Support Phone
+              </label>
               <input
+                id="settings-support-phone"
                 disabled={!canWrite}
                 value={form.supportPhone}
-                onChange={(e) => setForm({ ...form, supportPhone: e.target.value })}
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, supportPhone: e.target.value });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+              <label htmlFor="settings-tax-rate" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                 Default Tax Rate (%)
               </label>
               <input
+                id="settings-tax-rate"
                 disabled={!canWrite}
                 value={form.defaultTaxRatePercent}
-                onChange={(e) => setForm({ ...form, defaultTaxRatePercent: e.target.value })}
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, defaultTaxRatePercent: e.target.value });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+              <label htmlFor="settings-slot-duration" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                 Slot Duration (minutes)
               </label>
               <input
+                id="settings-slot-duration"
                 type="number"
                 disabled={!canWrite}
                 value={form.slotDurationMinutes}
-                onChange={(e) =>
-                  setForm({ ...form, slotDurationMinutes: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, slotDurationMinutes: Number(e.target.value) });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+              <label htmlFor="settings-buffer-minutes" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                 Buffer Between Visits (minutes)
               </label>
               <input
+                id="settings-buffer-minutes"
                 type="number"
                 disabled={!canWrite}
                 value={form.bufferMinutes}
-                onChange={(e) => setForm({ ...form, bufferMinutes: Number(e.target.value) })}
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, bufferMinutes: Number(e.target.value) });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Address</label>
+              <label htmlFor="settings-address" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Address
+              </label>
               <input
+                id="settings-address"
                 disabled={!canWrite}
                 value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                onChange={(e) => {
+                  setIsFormDirty(true);
+                  setForm({ ...form, address: e.target.value });
+                }}
                 className="w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#83502D] disabled:bg-[#F9FAFB]"
               />
             </div>
@@ -440,7 +476,7 @@ export function SettingsPage() {
         )
       )}
 
-      {tab === 'billing' && (
+      {tab === 'billing' && canSeePlatformBills && (
         <div className="snap-card overflow-hidden">
           <div className="border-b border-[#EEF0F4] px-5 py-4">
             <h2 className="text-base font-bold text-[#111827]">Platform SaaS Invoices</h2>

@@ -92,6 +92,7 @@ describe('Phase 1A Auth, RBAC & Tenant Isolation', () => {
     expect(refreshRes.statusCode).toBe(200);
     const refresh2 = refreshRes.json().data.refreshToken as string;
     const rotatedAccess = refreshRes.json().data.accessToken as string;
+    expect(refresh2).toBeTruthy();
     expect(refresh2).not.toBe(refresh1);
 
     const meRes = await app.inject({
@@ -109,6 +110,7 @@ describe('Phase 1A Auth, RBAC & Tenant Isolation', () => {
       payload: { refreshToken: refresh1 },
     });
     expect(reuseRes.statusCode).toBe(401);
+    expect(reuseRes.json().error.code).toBe('REFRESH_TOKEN_REUSED');
 
     const afterRevokeRes = await app.inject({
       method: 'POST',
@@ -129,11 +131,35 @@ describe('Phase 1A Auth, RBAC & Tenant Isolation', () => {
     const rowsAsB = await withTenantDb(fakeTenantBId, (tx) => tx.tenantSettings.findMany());
     expect(rowsAsB.length).toBe(0);
 
-    const otherTenant = await prisma.tenant.findFirst({ where: { id: { not: tenantA.id } } });
-    if (otherTenant) {
+    let otherTenant = await prisma.tenant.findFirst({
+      where: { id: { not: tenantA.id }, settings: { isNot: null } },
+    });
+    let createdOtherTenantId: string | null = null;
+    if (!otherTenant) {
+      otherTenant = await prisma.tenant.create({
+        data: {
+          name: 'RLS Second Tenant',
+          slug: `rls-second-${Date.now()}`,
+          status: 'ACTIVE',
+          settings: {
+            create: {
+              businessDisplayName: 'RLS Second Tenant',
+            },
+          },
+        },
+      });
+      createdOtherTenantId = otherTenant.id;
+    }
+
+    try {
       const rowsAsOther = await withTenantDb(otherTenant.id, (tx) => tx.tenantSettings.findMany());
-      expect(rowsAsOther.every((r) => r.tenantId === otherTenant.id)).toBe(true);
+      expect(rowsAsOther.length).toBeGreaterThanOrEqual(1);
+      expect(rowsAsOther.every((r) => r.tenantId === otherTenant!.id)).toBe(true);
       expect(rowsAsOther.some((r) => r.tenantId === tenantA.id)).toBe(false);
+    } finally {
+      if (createdOtherTenantId) {
+        await prisma.tenant.delete({ where: { id: createdOtherTenantId } }).catch(() => undefined);
+      }
     }
   });
 

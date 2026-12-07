@@ -19,8 +19,12 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       preHandler: authenticateRequest,
       schema: {
         tags: ['Conversations'],
-        summary: 'List tenant-scoped customer conversations',
+        summary: 'List tenant-scoped customer conversations with cursor pagination',
         security: [{ bearerAuth: [] }],
+        querystring: z.object({
+          limit: z.coerce.number().int().min(1).max(100).default(50),
+          cursor: z.string().uuid().optional(),
+        }),
       },
     },
     async (request, reply) => {
@@ -28,18 +32,39 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       if (!principal.tenantId) throw new ForbiddenError('Tenant context required');
       assertPermission(principal, 'enquiries.read_all');
 
-      const items = await withTenantDb(principal.tenantId, (tx) =>
+      const { limit, cursor } = request.query;
+
+      const rows = await withTenantDb(principal.tenantId, (tx) =>
         tx.conversation.findMany({
           where: { tenantId: principal.tenantId! },
           include: {
             customer: { select: { id: true, fullName: true, phoneE164: true } },
-            messages: { orderBy: { createdAt: 'desc' }, take: 1 },
+            messages: {
+              select: {
+                id: true,
+                direction: true,
+                body: true,
+                deliveryStatus: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
           },
-          orderBy: { updatedAt: 'desc' },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          take: limit + 1,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
         }),
       );
 
-      return reply.status(200).send({ data: items, meta: { requestId: request.id } });
+      const hasMore = rows.length > limit;
+      const items = hasMore ? rows.slice(0, limit) : rows;
+      const nextCursor = hasMore ? items[items.length - 1]?.id ?? null : null;
+
+      return reply.status(200).send({
+        data: items,
+        meta: { requestId: request.id, nextCursor, hasMore },
+      });
     },
   );
 
@@ -56,6 +81,24 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           limit: z.coerce.number().int().min(1).max(100).default(50),
           cursor: z.string().uuid().optional(),
         }),
+        response: {
+          200: z.object({
+            data: z.object({
+              items: z.array(
+                z.object({
+                  id: z.string().uuid(),
+                  conversationId: z.string().uuid(),
+                  direction: z.string(),
+                  body: z.string(),
+                  createdAt: z.date(),
+                }).passthrough(),
+              ),
+              nextCursor: z.string().uuid().nullable(),
+              hasMore: z.boolean(),
+            }),
+            meta: z.object({ requestId: z.string() }),
+          }),
+        },
       },
     },
     async (request, reply) => {
@@ -101,7 +144,11 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         security: [{ bearerAuth: [] }],
         params: z.object({ conversationId: z.string().uuid() }),
         body: z.object({
-          body: z.string().min(1).max(2000),
+          body: z
+            .string()
+            .min(1)
+            .max(2000)
+            .refine((v) => v.trim().length > 0, 'Message body cannot be empty'),
         }),
       },
     },

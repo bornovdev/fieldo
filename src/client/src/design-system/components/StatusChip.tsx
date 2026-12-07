@@ -6,7 +6,7 @@ const TONE_CLASSES: Record<ChipTone, string> = {
   blue: 'bg-[#EAF3FF] text-[#1D4ED8] border-[#CFE3FF]',
   purple: 'bg-[#F3EEFF] text-[#6D28D9] border-[#E4D9FF]',
   slate: 'bg-[#F1F5F9] text-[#475569] border-[#E2E8F0]',
-  red: 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]',
+  red: 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]',
 };
 
 export function StatusChip({ label, tone = 'slate' }: { label: string; tone?: ChipTone }) {

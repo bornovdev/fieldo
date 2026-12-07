@@ -30,6 +30,7 @@ interface JobRow {
     id: string;
     label: string;
     isRequired: boolean;
+    requiresPhoto?: boolean;
     isCompleted: boolean;
   }>;
   addOns: Array<{ id: string; description: string; totalAmount: string }>;
@@ -55,7 +56,7 @@ const TONE: Record<string, 'orange' | 'green' | 'blue' | 'purple' | 'slate'> = {
 };
 
 export function JobsPage() {
-  const { hasPermission } = useAuth();
+  const { activeTenant, hasPermission } = useAuth();
   const canManage = hasPermission('jobs.manage');
   const canInvoice = hasPermission('invoices.issue');
   const navigate = useNavigate();
@@ -70,20 +71,64 @@ export function JobsPage() {
   const [addOn, setAddOn] = useState({ description: '', quantity: '1', unit: 'unit', unitRate: '500.00' });
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  const handleJobPhotoUpload = async (jobId: string, file: File) => {
+    setErrorMsg(null);
+    setUploadingPhoto(true);
+    try {
+      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+      const presigned = await apiRequest<{
+        mediaAsset: { id: string };
+        upload: { mode: string; uploadUrl: string | null };
+      }>('/media/presign-upload', {
+        method: 'POST',
+        body: {
+          entityType: 'JOB',
+          entityId: jobId,
+          mimeType: file.type || 'image/jpeg',
+          extension: ext.slice(0, 10),
+          caption: file.name.slice(0, 250),
+        },
+      });
+      if (presigned.upload.mode === 'OBJECT_STORAGE_NOT_CONFIGURED' || !presigned.upload.uploadUrl) {
+        setErrorMsg('Object storage is not configured; cannot upload job photo.');
+        return;
+      }
+      const putRes = await fetch(presigned.upload.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'image/jpeg' },
+        body: file,
+      });
+      if (!putRes.ok) {
+        setErrorMsg(`Photo upload failed (status ${putRes.status}).`);
+        return;
+      }
+      await apiRequest(`/media/${presigned.mediaAsset.id}/confirm`, {
+        method: 'POST',
+        body: { sizeBytes: file.size || 1 },
+      });
+      setNotice(`Job photo "${file.name}" uploaded and confirmed.`);
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to upload job photo');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   const jobsQuery = useQuery({
-    queryKey: ['jobs'],
+    queryKey: ['jobs', activeTenant?.id],
     queryFn: () => apiRequest<JobRow[]>('/jobs'),
   });
 
   const bookingsQuery = useQuery({
-    queryKey: ['service-bookings'],
+    queryKey: ['service-bookings', activeTenant?.id],
     queryFn: () => apiRequest<BookingRow[]>('/service-bookings'),
     enabled: canManage && tab === 'bookings',
   });
 
   const quotesQuery = useQuery({
-    queryKey: ['approved-quotes-for-booking'],
+    queryKey: ['approved-quotes-for-booking', activeTenant?.id],
     queryFn: () => apiRequest<ApprovedQuoteOption[]>('/quotations'),
     enabled: canManage && tab === 'bookings',
   });
@@ -143,10 +188,18 @@ export function JobsPage() {
         method: 'POST',
         body: data,
       }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['jobs'] });
-      setShowAddOn(false);
-      setAddOn({ description: '', quantity: '1', unit: 'unit', unitRate: '500.00' });
+    onSuccess: (_res, vars) => {
+      void qc.invalidateQueries({ queryKey: ['jobs', activeTenant?.id] });
+      const stillSameDraft =
+        activeJob?.id === vars.jobId &&
+        addOn.description === vars.data.description &&
+        addOn.quantity === vars.data.quantity &&
+        addOn.unit === vars.data.unit &&
+        addOn.unitRate === vars.data.unitRate;
+      if (stillSameDraft) {
+        setShowAddOn(false);
+        setAddOn({ description: '', quantity: '1', unit: 'unit', unitRate: '500.00' });
+      }
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to save add-on'),
@@ -156,7 +209,7 @@ export function JobsPage() {
     mutationFn: (jobId: string) =>
       apiRequest('/invoices', { method: 'POST', body: { jobId } }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['jobs'] });
+      void qc.invalidateQueries({ queryKey: ['jobs', activeTenant?.id] });
       navigate('/finance');
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to generate invoice'),
@@ -167,10 +220,14 @@ export function JobsPage() {
       apiRequest<{ publicPath: string; dispatchNotice: string }>(`/jobs/${jobId}/feedback-request`, {
         method: 'POST',
       }),
+    onMutate: () => {
+      setErrorMsg(null);
+    },
     onSuccess: (res) => {
-      void qc.invalidateQueries({ queryKey: ['jobs'] });
+      void qc.invalidateQueries({ queryKey: ['jobs', activeTenant?.id] });
       setNotice(`Feedback link ready: ${window.location.origin}${res.publicPath} (${res.dispatchNotice})`);
     },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to request feedback'),
   });
 
   return (
@@ -220,6 +277,18 @@ export function JobsPage() {
 
       {tab === 'bookings' && (
         <div className="space-y-4">
+          {quotesQuery.isError && !quotesQuery.data && (
+            <div className="snap-card flex items-center justify-between border-[#FECACA] bg-[#FEF2F2] p-4 text-xs text-[#DC2626]">
+              <span>Failed to load approved quotations awaiting booking.</span>
+              <button
+                type="button"
+                onClick={() => void quotesQuery.refetch()}
+                className="font-semibold underline"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {approvedQuotesWithoutBooking.length > 0 && (
             <div className="snap-card-warm p-5 space-y-3">
               <div className="text-sm font-bold text-[#111827]">
@@ -316,7 +385,15 @@ export function JobsPage() {
                     type="button"
                     onClick={() => {
                       setConfirmBooking(b);
-                      setJobStart(b.proposedDate ? b.proposedDate.slice(0, 16) : '');
+                      if (b.proposedDate) {
+                        const dt = new Date(b.proposedDate);
+                        const pad = (n: number) => String(n).padStart(2, '0');
+                        setJobStart(
+                          `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`,
+                        );
+                      } else {
+                        setJobStart('');
+                      }
                       setJobEnd('');
                     }}
                     className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
@@ -457,11 +534,12 @@ export function JobsPage() {
                     {activeJob.status === 'COMPLETED' && canManage && (
                       <button
                         type="button"
+                        disabled={requestFeedbackMut.isPending}
                         onClick={() => requestFeedbackMut.mutate(activeJob.id)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC6B1] bg-[#F5EBE1] px-3 py-2 text-xs font-semibold text-[#6D4123]"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC6B1] bg-[#F5EBE1] px-3 py-2 text-xs font-semibold text-[#6D4123] disabled:opacity-60"
                       >
                         <Star className="h-3.5 w-3.5" />
-                        <span>Request Feedback</span>
+                        <span>{requestFeedbackMut.isPending ? 'Sending...' : 'Request Feedback'}</span>
                       </button>
                     )}
                   </div>
@@ -469,7 +547,25 @@ export function JobsPage() {
 
                 {/* Checklist */}
                 <div>
-                  <h3 className="mb-2.5 text-sm font-bold text-[#111827]">Service Checklist</h3>
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#111827]">Service Checklist</h3>
+                    {activeJob.status !== 'COMPLETED' && (
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#DEC6B1] bg-[#FAF4EE] px-3 py-1.5 text-xs font-semibold text-[#6D4123]">
+                        <span>{uploadingPhoto ? 'Uploading...' : 'Upload Job Photo'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={uploadingPhoto}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (file) void handleJobPhotoUpload(activeJob.id, file);
+                          }}
+                          className="sr-only"
+                        />
+                      </label>
+                    )}
+                  </div>
                   <div className="space-y-2">
                     {activeJob.checklistResults.map((item) => (
                       <label
@@ -494,7 +590,10 @@ export function JobsPage() {
                             {item.label}
                           </span>
                         </span>
-                        {item.isRequired && <StatusChip label="Required" tone="orange" />}
+                        <span className="flex items-center gap-1.5">
+                          {item.requiresPhoto && <StatusChip label="Photo required" tone="blue" />}
+                          {item.isRequired && <StatusChip label="Required" tone="orange" />}
+                        </span>
                       </label>
                     ))}
                   </div>

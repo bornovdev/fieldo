@@ -55,17 +55,14 @@ export async function loginUser(input: LoginInput) {
 
     const valid = await verifyPassword(user.passwordHash, input.password);
     if (!valid) {
-      await recordAudit(
-        {
-          tenantId: null,
-          actorUserId: user.id,
-          action: 'AUTH_LOGIN_FAILED',
-          resourceType: 'user',
-          resourceId: user.id,
-          ipAddress: input.ipAddress,
-        },
-        tx,
-      );
+      await recordAudit({
+        tenantId: null,
+        actorUserId: user.id,
+        action: 'AUTH_LOGIN_FAILED',
+        resourceType: 'user',
+        resourceId: user.id,
+        ipAddress: input.ipAddress,
+      });
       throw new UnauthorizedError('Invalid email or password', 'INVALID_CREDENTIALS');
     }
 
@@ -212,6 +209,9 @@ export async function refreshSession(refreshToken: string, ipAddress?: string) {
     if (!freshSession || freshSession.revokedAt !== null) {
       return { reusedTokenFamilyId: session.tokenFamilyId as string | null };
     }
+    if (freshSession.expiresAt <= new Date()) {
+      throw new UnauthorizedError('Refresh token expired', 'REFRESH_TOKEN_EXPIRED');
+    }
 
     const activeMembership = session.activeTenantId
       ? session.user.memberships.find(
@@ -223,12 +223,19 @@ export async function refreshSession(refreshToken: string, ipAddress?: string) {
     const nextRefreshHash = hashOpaqueToken(nextRefreshToken);
     const nextExpiresAt = new Date(Date.now() + env.JWT_REFRESH_TTL_SECONDS * 1000);
 
-    // Rotate atomically: revoke current row only if still unrevoked
+    // Rotate atomically: revoke current row only if still unrevoked and unexpired
     const rotatedRow = await tx.userSession.updateMany({
-      where: { id: session.id, revokedAt: null },
+      where: { id: session.id, revokedAt: null, expiresAt: { gt: new Date() } },
       data: { revokedAt: new Date(), revokedReason: 'ROTATED' },
     });
     if (rotatedRow.count === 0) {
+      const postCheck = await tx.userSession.findUnique({
+        where: { id: session.id },
+        select: { revokedAt: true, expiresAt: true },
+      });
+      if (postCheck && postCheck.revokedAt === null && postCheck.expiresAt <= new Date()) {
+        throw new UnauthorizedError('Refresh token expired', 'REFRESH_TOKEN_EXPIRED');
+      }
       return { reusedTokenFamilyId: session.tokenFamilyId as string | null };
     }
 
@@ -265,6 +272,7 @@ export async function refreshSession(refreshToken: string, ipAddress?: string) {
 
   if (outcome.reusedTokenFamilyId) {
     await withPlatformBypassDb(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${outcome.reusedTokenFamilyId!}))`;
       await tx.userSession.updateMany({
         where: { tokenFamilyId: outcome.reusedTokenFamilyId!, revokedAt: null },
         data: { revokedAt: new Date(), revokedReason: 'REFRESH_TOKEN_REUSE_DETECTED' },
@@ -387,6 +395,15 @@ export async function completePasswordReset(token: string, newPassword: string) 
     throw new ValidationError('Password must be at least 8 characters');
   }
   const tokenHash = hashOpaqueToken(token);
+  const precheck = await withPlatformBypassDb((tx) =>
+    tx.passwordResetToken.findUnique({
+      where: { tokenHash },
+      select: { id: true, usedAt: true, expiresAt: true },
+    }),
+  );
+  if (!precheck || precheck.usedAt !== null || precheck.expiresAt <= new Date()) {
+    throw new ValidationError('Invalid or expired password reset token');
+  }
   const newHash = await hashPassword(newPassword);
 
   await withPlatformBypassDb(async (tx) => {

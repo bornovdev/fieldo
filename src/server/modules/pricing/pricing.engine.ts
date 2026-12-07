@@ -134,28 +134,35 @@ export function calculateQuotationTotals(params: {
     }
   }
 
-  // Whole-cent Hamilton (largest remainder) allocation of docDiscAmount across lines
+  // Whole-cent Hamilton (largest remainder) allocation of docDiscAmount across lines using exact BigInt arithmetic
   const lineDocDiscAllocations: Decimal[] = preTaxLines.map(() => new Decimal(0));
   if (docDiscAmount.gt(0) && grossSubtotalAfterLineDisc.gt(0)) {
-    const targetCents = Math.round(docDiscAmount.times(100).toNumber());
+    const targetCents = BigInt(docDiscAmount.times(100).toFixed(0));
+    const totalBaseCents = BigInt(grossSubtotalAfterLineDisc.times(100).toFixed(0));
     const shares = preTaxLines.map((item, idx) => {
-      const exactCents = (targetCents * Math.round(item.lineSubAfterLineDisc.times(100).toNumber())) /
-        Math.round(grossSubtotalAfterLineDisc.times(100).toNumber());
-      const maxCents = Math.round(item.lineSubAfterLineDisc.times(100).toNumber());
-      const floored = Math.min(maxCents, Math.floor(exactCents));
-      return { idx, floored, remainder: exactCents - floored, maxCents };
+      const maxCents = BigInt(item.lineSubAfterLineDisc.times(100).toFixed(0));
+      const exactNumerator = targetCents * maxCents;
+      let floored = exactNumerator / totalBaseCents;
+      let remainder = exactNumerator % totalBaseCents;
+      if (floored > maxCents) {
+        floored = maxCents;
+        remainder = 0n;
+      }
+      return { idx, floored, remainder, maxCents };
     });
-    let remaining = targetCents - shares.reduce((acc, s) => acc + s.floored, 0);
-    const byRemainder = [...shares].sort((a, b) => b.remainder - a.remainder || a.idx - b.idx);
+    let remaining = targetCents - shares.reduce((acc, s) => acc + s.floored, 0n);
+    const byRemainder = [...shares].sort((a, b) =>
+      b.remainder > a.remainder ? 1 : b.remainder < a.remainder ? -1 : a.idx - b.idx,
+    );
     for (const s of byRemainder) {
-      if (remaining <= 0) break;
+      if (remaining <= 0n) break;
       if (s.floored < s.maxCents) {
-        s.floored += 1;
-        remaining -= 1;
+        s.floored += 1n;
+        remaining -= 1n;
       }
     }
     for (const s of shares) {
-      lineDocDiscAllocations[s.idx] = new Decimal(s.floored).dividedBy(100);
+      lineDocDiscAllocations[s.idx] = new Decimal(s.floored.toString()).dividedBy(100);
     }
   }
 

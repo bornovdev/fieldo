@@ -308,6 +308,25 @@ describe('Phase 1E End-to-End Execution, Partial Idempotent Payments, Receipts, 
     expect(pay1.statusCode).toBe(201);
     expect(pay1.json().data.invoice.status).toBe('PARTIALLY_PAID');
 
+    const invBeforeReplayRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/invoices',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(invBeforeReplayRes.statusCode).toBe(200);
+    const invBeforeReplay = (
+      invBeforeReplayRes.json().data as Array<{
+        id: string;
+        payments: Array<{ id: string }>;
+        receipts: Array<{ id: string }>;
+      }>
+    ).find((inv) => inv.id === cleanupInvoiceId);
+    expect(invBeforeReplay).toBeDefined();
+    const paymentIdsBefore = invBeforeReplay!.payments.map((p) => p.id);
+    const receiptIdsBefore = invBeforeReplay!.receipts.map((r) => r.id);
+    expect(paymentIdsBefore).toHaveLength(1);
+    expect(receiptIdsBefore).toHaveLength(1);
+
     const pay1Replay = await app.inject({
       method: 'POST',
       url: `/api/v1/invoices/${cleanupInvoiceId}/payments`,
@@ -316,6 +335,25 @@ describe('Phase 1E End-to-End Execution, Partial Idempotent Payments, Receipts, 
     });
     expect(pay1Replay.statusCode).toBe(200);
     expect(pay1Replay.json().data.replayed).toBe(true);
+
+    const invAfterReplayRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/invoices',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(invAfterReplayRes.statusCode).toBe(200);
+    const invAfterReplay = (
+      invAfterReplayRes.json().data as Array<{
+        id: string;
+        payments: Array<{ id: string }>;
+        receipts: Array<{ id: string }>;
+      }>
+    ).find((inv) => inv.id === cleanupInvoiceId);
+    expect(invAfterReplay).toBeDefined();
+    expect(invAfterReplay!.payments).toHaveLength(paymentIdsBefore.length);
+    expect(invAfterReplay!.receipts).toHaveLength(receiptIdsBefore.length);
+    expect(invAfterReplay!.payments.map((p) => p.id)).toEqual(paymentIdsBefore);
+    expect(invAfterReplay!.receipts.map((r) => r.id)).toEqual(receiptIdsBefore);
 
     // 11. Partial payment #2 (1124.00) -> PAID
     const pay2 = await app.inject({

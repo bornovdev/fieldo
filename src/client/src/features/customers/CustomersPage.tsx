@@ -47,6 +47,7 @@ export function CustomersPage() {
     accessNotes: '',
   });
 
+  const [siteDraftOwnerId, setSiteDraftOwnerId] = useState<string | null>(null);
   const [newSite, setNewSite] = useState({
     label: '',
     propertyType: '3 BHK Apartment',
@@ -92,6 +93,7 @@ export function CustomersPage() {
       }),
     onSuccess: (created) => {
       void qc.invalidateQueries({ queryKey: ['customers'] });
+      setSearch('');
       setSelectedId(created.id);
       setShowAddCustomer(false);
       setErrorMsg(null);
@@ -111,21 +113,32 @@ export function CustomersPage() {
   });
 
   const addSiteMut = useMutation({
-    mutationFn: (targetCustomerId: string) =>
+    mutationFn: ({ targetCustomerId, siteData }: { targetCustomerId: string; siteData: typeof newSite }) =>
       apiRequest(`/customers/${targetCustomerId}/sites`, {
         method: 'POST',
-        body: newSite,
+        body: siteData,
       }),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
       void qc.invalidateQueries({ queryKey: ['customers'] });
-      setShowAddSite(false);
-      setNewSite({
-        label: '',
-        propertyType: '3 BHK Apartment',
-        addressLine1: '',
-        city: 'Kochi',
-        accessNotes: '',
-      });
+      setErrorMsg(null);
+      const stillSameDraft =
+        siteDraftOwnerId === vars.targetCustomerId &&
+        newSite.label === vars.siteData.label &&
+        newSite.propertyType === vars.siteData.propertyType &&
+        newSite.addressLine1 === vars.siteData.addressLine1 &&
+        newSite.city === vars.siteData.city &&
+        newSite.accessNotes === vars.siteData.accessNotes;
+      if (stillSameDraft) {
+        setShowAddSite(false);
+        setSiteDraftOwnerId(null);
+        setNewSite({
+          label: '',
+          propertyType: '3 BHK Apartment',
+          addressLine1: '',
+          city: 'Kochi',
+          accessNotes: '',
+        });
+      }
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to add site'),
   });
@@ -311,7 +324,15 @@ export function CustomersPage() {
                 {canWrite && (
                   <button
                     type="button"
-                    onClick={() => setShowAddSite(!showAddSite)}
+                    onClick={() => {
+                      if (showAddSite && siteDraftOwnerId === selectedCustomer.id) {
+                        setShowAddSite(false);
+                        setSiteDraftOwnerId(null);
+                      } else {
+                        setSiteDraftOwnerId(selectedCustomer.id);
+                        setShowAddSite(true);
+                      }
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC6B1] bg-[#F5EBE1] px-3 py-1.5 text-xs font-semibold text-[#6D4123]"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -320,11 +341,11 @@ export function CustomersPage() {
                 )}
               </div>
 
-              {showAddSite && (
+              {showAddSite && siteDraftOwnerId === selectedCustomer.id && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    addSiteMut.mutate(selectedCustomer.id);
+                    addSiteMut.mutate({ targetCustomerId: siteDraftOwnerId, siteData: { ...newSite } });
                   }}
                   className="rounded-2xl border border-[#E6D3C1] bg-[#FAF4EE] p-4 space-y-3"
                 >
@@ -374,9 +395,10 @@ export function CustomersPage() {
                     </button>
                     <button
                       type="submit"
-                      className="rounded-xl bg-[#83502D] px-4 py-1.5 text-xs font-semibold text-white"
+                      disabled={addSiteMut.isPending}
+                      className="rounded-xl bg-[#83502D] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
                     >
-                      Save Site
+                      {addSiteMut.isPending ? 'Saving...' : 'Save Site'}
                     </button>
                   </div>
                 </form>
@@ -414,6 +436,17 @@ export function CustomersPage() {
                   ))}
                 </div>
               </div>
+            </div>
+          ) : customersQuery.isError && !customersQuery.data ? (
+            <div className="snap-card flex flex-col items-center gap-3 p-8 text-center">
+              <p className="text-sm font-medium text-[#DC2626]">Failed to load customers.</p>
+              <button
+                type="button"
+                onClick={() => void customersQuery.refetch()}
+                className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+              >
+                Retry
+              </button>
             </div>
           ) : (
             <div className="snap-card p-8 text-center text-sm text-[#6B7280]">

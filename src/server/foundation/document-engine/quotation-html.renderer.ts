@@ -23,7 +23,7 @@ export interface QuotationDocumentModel {
   customerPhone: string;
   siteLabel: string;
   siteAddress: string;
-  issuedAt: string;
+  issuedAt?: string | null;
   validUntil?: string | null;
   inspectionSummary?: string | null;
   termsAndConditions?: string | null;
@@ -96,9 +96,9 @@ export function renderQuotationHtml(doc: QuotationDocumentModel): string {
         ${doc.taxIdValue ? `<div class="muted">${escapeHtml(doc.taxIdLabel)}: ${escapeHtml(doc.taxIdValue)}</div>` : ''}
       </div>
       <div style="text-align:right">
-        <div class="badge">QUOTATION • v${doc.versionNumber}</div>
+        <div class="badge">${doc.status === 'DRAFT' ? 'QUOTATION DRAFT' : 'QUOTATION'} • v${doc.versionNumber}</div>
         <div style="font-size:18px;font-weight:800;margin-top:6px;">${escapeHtml(doc.quotationNumber)}</div>
-        <div class="muted">Issued: ${escapeHtml(doc.issuedAt)}</div>
+        ${doc.issuedAt ? `<div class="muted">Issued: ${escapeHtml(doc.issuedAt)}</div>` : ''}
         ${doc.validUntil ? `<div class="muted">Valid Until: ${escapeHtml(doc.validUntil)}</div>` : ''}
       </div>
     </div>

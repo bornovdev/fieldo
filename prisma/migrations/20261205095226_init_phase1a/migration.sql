@@ -31,7 +31,7 @@ CREATE TABLE "tenants" (
     "country_code" TEXT NOT NULL DEFAULT 'IN',
     "default_currency" TEXT NOT NULL DEFAULT 'INR',
     "default_timezone" TEXT NOT NULL DEFAULT 'Asia/Kolkata',
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "tenants_pkey" PRIMARY KEY ("id")
@@ -58,7 +58,7 @@ CREATE TABLE "tenant_settings" (
     "quotation_validity_days" INTEGER NOT NULL DEFAULT 15,
     "quotation_prefix" TEXT NOT NULL DEFAULT 'QT',
     "invoice_prefix" TEXT NOT NULL DEFAULT 'INV',
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "tenant_settings_pkey" PRIMARY KEY ("id")
@@ -77,7 +77,7 @@ CREATE TABLE "tenant_whatsapp_integrations" (
     "webhook_status" TEXT NOT NULL DEFAULT 'NOT_CONFIGURED',
     "integration_status" "WhatsAppIntegrationStatus" NOT NULL DEFAULT 'PENDING',
     "verified_at" TIMESTAMP(3),
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "tenant_whatsapp_integrations_pkey" PRIMARY KEY ("id")
@@ -93,7 +93,7 @@ CREATE TABLE "users" (
     "platform_role" "PlatformRole",
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "last_login_at" TIMESTAMP(3),
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "users_pkey" PRIMARY KEY ("id")
@@ -106,7 +106,7 @@ CREATE TABLE "roles" (
     "name" TEXT NOT NULL,
     "description" TEXT,
     "is_system" BOOLEAN NOT NULL DEFAULT true,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "roles_pkey" PRIMARY KEY ("id")
 );
@@ -117,7 +117,7 @@ CREATE TABLE "permissions" (
     "code" TEXT NOT NULL,
     "module" TEXT NOT NULL,
     "description" TEXT,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "permissions_pkey" PRIMARY KEY ("id")
 );
@@ -141,7 +141,7 @@ CREATE TABLE "tenant_users" (
     "revoked_permissions" TEXT[] DEFAULT ARRAY[]::TEXT[],
     "working_hours_json" JSONB NOT NULL DEFAULT '{}',
     "skills_json" JSONB NOT NULL DEFAULT '[]',
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "tenant_users_pkey" PRIMARY KEY ("id")
@@ -162,7 +162,7 @@ CREATE TABLE "user_sessions" (
     "revoked_reason" TEXT,
     "ip_address" TEXT,
     "user_agent" TEXT,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "user_sessions_pkey" PRIMARY KEY ("id")
@@ -175,7 +175,7 @@ CREATE TABLE "password_reset_tokens" (
     "token_hash" TEXT NOT NULL,
     "expires_at" TIMESTAMP(3) NOT NULL,
     "used_at" TIMESTAMP(3),
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "password_reset_tokens_pkey" PRIMARY KEY ("id")
 );
@@ -187,7 +187,7 @@ CREATE TABLE "device_push_tokens" (
     "user_id" UUID NOT NULL,
     "platform" "DevicePlatform" NOT NULL,
     "token" TEXT NOT NULL,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "device_push_tokens_pkey" PRIMARY KEY ("id")
@@ -205,7 +205,7 @@ CREATE TABLE "audit_logs" (
     "metadata_json" JSONB NOT NULL DEFAULT '{}',
     "ip_address" TEXT,
     "correlation_id" TEXT,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "audit_logs_pkey" PRIMARY KEY ("id")
 );
@@ -219,7 +219,7 @@ CREATE TABLE "platform_support_grants" (
     "reason" TEXT NOT NULL,
     "expires_at" TIMESTAMP(3) NOT NULL,
     "revoked_at" TIMESTAMP(3),
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "platform_support_grants_pkey" PRIMARY KEY ("id")
 );
@@ -241,7 +241,7 @@ CREATE TABLE "platform_tenant_billing_configs" (
     "notes" TEXT,
     "updated_by_user_id" UUID,
     "version" INTEGER NOT NULL DEFAULT 1,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "platform_tenant_billing_configs_pkey" PRIMARY KEY ("id")
@@ -273,7 +273,7 @@ CREATE TABLE "platform_tenant_invoices" (
     "void_reason" TEXT,
     "pdf_storage_key" TEXT,
     "created_by_user_id" UUID NOT NULL,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "platform_tenant_invoices_pkey" PRIMARY KEY ("id")
@@ -291,7 +291,7 @@ CREATE TABLE "platform_tenant_invoice_payments" (
     "notes" TEXT,
     "recorded_by_user_id" UUID NOT NULL,
     "idempotency_key" TEXT,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "platform_tenant_invoice_payments_pkey" PRIMARY KEY ("id")
 );
@@ -303,7 +303,7 @@ CREATE TABLE "idempotency_records" (
     "status_code" INTEGER NOT NULL,
     "response_json" JSONB NOT NULL,
     "expires_at" TIMESTAMP(3) NOT NULL,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 
     CONSTRAINT "idempotency_records_pkey" PRIMARY KEY ("id")
 );

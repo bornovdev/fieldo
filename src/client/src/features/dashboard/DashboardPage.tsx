@@ -256,12 +256,15 @@ export function DashboardPage() {
                       {new Date(item.scheduledStart).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
+                        ...(activeTenant?.timezone ? { timeZone: activeTenant.timezone } : {}),
                       })}{' '}
                       –{' '}
                       {new Date(item.scheduledEnd).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
-                      })}
+                        ...(activeTenant?.timezone ? { timeZone: activeTenant.timezone } : {}),
+                      })}{' '}
+                      ({activeTenant?.timezone ?? 'Local'})
                     </span>
                   </div>
                   <div className="text-sm font-bold text-[#111827]">

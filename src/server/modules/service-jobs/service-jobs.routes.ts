@@ -541,6 +541,9 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
             throw new ForbiddenError('Job not assigned to you');
           }
         }
+        if (job.status === 'COMPLETED' || job.status === 'CANCELLED') {
+          throw new ConflictError(`Cannot update checklist after job is ${job.status}`);
+        }
 
         for (const item of request.body.items) {
           const res = await tx.jobChecklistResult.updateMany({
@@ -716,6 +719,9 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
             throw new ForbiddenError('Job not assigned to you');
           }
         }
+        if (job.status === 'COMPLETED' || job.status === 'CANCELLED') {
+          throw new ConflictError(`Cannot update checklist after job is ${job.status}`);
+        }
         if (job.status !== 'IN_PROGRESS') {
           throw new ConflictError(`Only IN_PROGRESS jobs can be completed (current: ${job.status})`);
         }
@@ -793,12 +799,15 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
           where: { id: request.params.jobId, tenantId: principal.tenantId! },
         });
         if (!job) throw new NotFoundError('Job not found');
+        if (job.status !== 'COMPLETED') {
+          throw new ConflictError(`Feedback can only be requested for COMPLETED jobs (current: ${job.status})`);
+        }
 
         const customer = await tx.customer.findFirstOrThrow({
           where: { id: job.customerId, tenantId: principal.tenantId! },
         });
 
-        await tx.$executeRaw`SELECT 1 FROM feedbacks WHERE job_id = ${job.id}::uuid FOR UPDATE`;
+        await tx.$executeRaw`SELECT 1 FROM feedback WHERE job_id = ${job.id}::uuid FOR UPDATE`;
         const existingFb = await tx.feedback.findUnique({
           where: { jobId: job.id },
           select: { status: true },

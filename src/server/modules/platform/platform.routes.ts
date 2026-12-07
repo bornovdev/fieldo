@@ -69,7 +69,17 @@ export async function registerPlatformRoutes(app: FastifyInstance): Promise<void
           slug: z.string().min(2).max(80).regex(/^[a-z0-9-]+$/),
           countryCode: z.string().length(2).default('IN'),
           defaultCurrency: z.string().length(3).default('INR'),
-          defaultTimezone: z.string().default('Asia/Kolkata'),
+          defaultTimezone: z
+            .string()
+            .default('Asia/Kolkata')
+            .refine((tz) => {
+              try {
+                new Intl.DateTimeFormat('en-CA', { timeZone: tz });
+                return true;
+              } catch {
+                return false;
+              }
+            }, 'Invalid IANA timezone'),
           ownerEmail: z.string().email(),
           ownerFullName: z.string().min(2).max(120),
           ownerPassword: z.string().min(8),
@@ -510,6 +520,14 @@ export async function registerPlatformRoutes(app: FastifyInstance): Promise<void
         tags: ['Platform Billing'],
         summary: 'Record payment for a platform-to-tenant invoice',
         security: [{ bearerAuth: [] }],
+        headers: z.object({
+          'idempotency-key': z
+            .string()
+            .trim()
+            .min(1)
+            .max(128)
+            .describe('Required idempotency key; retries must reuse the original key'),
+        }),
         params: z.object({ invoiceId: z.string().uuid() }),
         body: z.object({
           amount: z.string().regex(/^\d+(\.\d{1,2})?$/),

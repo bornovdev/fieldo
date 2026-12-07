@@ -131,6 +131,7 @@ export async function apiRequest<T>(
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
+  const requestGen = authGeneration;
   const sentToken = accessTokenMemory;
   const sentIdentity = parseTokenIdentity(sentToken);
   if (sentToken) {
@@ -150,7 +151,7 @@ export async function apiRequest<T>(
 
   let res = await exec();
 
-  if (res.status === 401 && !options.skipAuthRetry && !path.startsWith('/auth/')) {
+  if (res.status === 401 && !options.skipAuthRetry && !path.startsWith('/auth/') && authGeneration === requestGen) {
     const currentToken = accessTokenMemory;
     const currentIdentity = parseTokenIdentity(currentToken);
     if (
@@ -163,7 +164,7 @@ export async function apiRequest<T>(
       res = await exec();
     } else {
       const newToken = await refreshAccessToken();
-      if (newToken) {
+      if (newToken && authGeneration === requestGen) {
         const newIdentity = parseTokenIdentity(newToken);
         if (
           sentIdentity.sub === null ||

@@ -110,8 +110,12 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
       preHandler: authenticateRequest,
       schema: {
         tags: ['Quotations'],
-        summary: 'List quotations (role-scoped: Supervisor sees assigned only)',
+        summary: 'List quotations with cursor pagination (role-scoped: Supervisor sees assigned only)',
         security: [{ bearerAuth: [] }],
+        querystring: z.object({
+          limit: z.coerce.number().int().min(1).max(100).default(50),
+          cursor: z.string().uuid().optional(),
+        }),
       },
     },
     async (request, reply) => {
@@ -122,7 +126,9 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
       const canReadAssigned = hasPermission(principal, 'quotations.read_assigned');
       if (!canReadAll && !canReadAssigned) throw new ForbiddenError('Insufficient quotation permission');
 
-      const list = await withTenantDb(principal.tenantId, async (tx) => {
+      const { limit, cursor } = request.query;
+
+      const { list, nextCursor, hasMore } = await withTenantDb(principal.tenantId, async (tx) => {
         let supervisorFilter: string | undefined;
         if (!canReadAll) {
           const self = await tx.tenantUser.findUnique({
@@ -141,11 +147,17 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
             versions: { orderBy: { versionNumber: 'desc' }, take: 1 },
             decisions: { orderBy: { decidedAt: 'desc' }, take: 1 },
           },
-          orderBy: { updatedAt: 'desc' },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          take: limit + 1,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
         });
 
-        const custIds = [...new Set(rows.map((q) => q.customerId))];
-        const siteIds = [...new Set(rows.map((q) => q.siteId))];
+        const hasMoreRows = rows.length > limit;
+        const pageRows = hasMoreRows ? rows.slice(0, limit) : rows;
+        const pageNextCursor = hasMoreRows ? pageRows[pageRows.length - 1]?.id ?? null : null;
+
+        const custIds = [...new Set(pageRows.map((q) => q.customerId))];
+        const siteIds = [...new Set(pageRows.map((q) => q.siteId))];
         const [customers, sites] = await Promise.all([
           custIds.length
             ? tx.customer.findMany({
@@ -163,14 +175,18 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         const custMap = new Map(customers.map((c) => [c.id, c]));
         const siteMap = new Map(sites.map((s) => [s.id, s]));
 
-        return rows.map((q) => ({
-          ...q,
-          customer: custMap.get(q.customerId) ?? null,
-          site: siteMap.get(q.siteId) ?? null,
-        }));
+        return {
+          list: pageRows.map((q) => ({
+            ...q,
+            customer: custMap.get(q.customerId) ?? null,
+            site: siteMap.get(q.siteId) ?? null,
+          })),
+          nextCursor: pageNextCursor,
+          hasMore: hasMoreRows,
+        };
       });
 
-      return reply.status(200).send({ data: list, meta: { requestId: request.id } });
+      return reply.status(200).send({ data: list, meta: { requestId: request.id, nextCursor, hasMore } });
     },
   );
 
@@ -256,7 +272,14 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
                 const room = sel.roomId ? roomMap.get(sel.roomId) : null;
                 const meas = sel.measurementId
                   ? measMap.get(sel.measurementId)
-                  : insp.measurements.find((m) => m.roomId === sel.roomId);
+                  : insp.measurements.find(
+                      (m) => m.roomId === sel.roomId && m.measurementType === svc.measurementType,
+                    );
+                if (!meas && svc.measurementMandatory) {
+                  throw new ValidationError(
+                    `Compatible ${svc.measurementType} measurement required for service "${svc.name}"`,
+                  );
+                }
 
                 const converted = meas
                   ? convertToBillingUnit(meas.calculatedQuantity.toString(), meas.calculatedUnit, svc.billingUnit)
@@ -372,6 +395,14 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
             }
             const svc = l.serviceId ? svcMap.get(l.serviceId)! : null;
             const catalogRate = svc ? svc.defaultRate.toString() : normDec(l.unitRate ?? '0');
+            const normLineQty = svc
+              ? convertToBillingUnit(normDec(l.quantity), l.unit, svc.billingUnit)
+              : { quantity: normDec(l.quantity), unit: l.unit };
+            if (svc && normLineQty.unit !== svc.billingUnit) {
+              throw new ValidationError(
+                `Unit "${l.unit}" is incompatible with service "${svc.name}" billing unit "${svc.billingUnit}"`,
+              );
+            }
             pricingInputs.push({
               sortOrder: idx + 1,
               roomId: l.roomId ?? null,
@@ -380,8 +411,8 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
               serviceName: svc?.name ?? l.serviceName,
               customerSpecification: l.customerSpecification ?? svc?.customerSpecification ?? null,
               measurementId: l.measurementId ?? null,
-              quantity: normDec(l.quantity),
-              unit: l.unit,
+              quantity: normLineQty.quantity,
+              unit: normLineQty.unit,
               catalogUnitRate: catalogRate,
               unitRate: l.unitRate !== undefined ? normDec(l.unitRate) : catalogRate,
               rateOverrideReason: l.rateOverrideReason ?? null,
@@ -648,6 +679,14 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
           }
           const svc = l.serviceId ? svcMap.get(l.serviceId)! : null;
           const catalogRate = svc ? svc.defaultRate.toString() : normDec(l.unitRate ?? '0');
+          const normLineQty = svc
+            ? convertToBillingUnit(normDec(l.quantity), l.unit, svc.billingUnit)
+            : { quantity: normDec(l.quantity), unit: l.unit };
+          if (svc && normLineQty.unit !== svc.billingUnit) {
+            throw new ValidationError(
+              `Unit "${l.unit}" is incompatible with service "${svc.name}" billing unit "${svc.billingUnit}"`,
+            );
+          }
           return {
             sortOrder: idx + 1,
             roomId: l.roomId ?? null,
@@ -656,8 +695,8 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
             serviceName: svc?.name ?? l.serviceName,
             customerSpecification: l.customerSpecification ?? svc?.customerSpecification ?? null,
             measurementId: l.measurementId ?? null,
-            quantity: normDec(l.quantity),
-            unit: l.unit,
+            quantity: normLineQty.quantity,
+            unit: normLineQty.unit,
             catalogUnitRate: catalogRate,
             unitRate: l.unitRate !== undefined ? normDec(l.unitRate) : catalogRate,
             rateOverrideReason: l.rateOverrideReason ?? null,
@@ -760,6 +799,12 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         summary: 'Approve internal rate/discount exceptions on draft quotation',
         security: [{ bearerAuth: [] }],
         params: z.object({ quotationId: z.string().uuid() }),
+        body: z
+          .object({
+            expectedVersion: z.number().int().positive().optional(),
+            expectedUpdatedAt: z.string().datetime().optional(),
+          })
+          .optional(),
       },
     },
     async (request, reply) => {
@@ -775,6 +820,15 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         });
         if (!quote || !quote.versions[0]) throw new NotFoundError('Quotation not found');
         const v = quote.versions[0];
+        if (request.body?.expectedVersion !== undefined && request.body.expectedVersion !== v.versionNumber) {
+          throw new ConflictError('Quotation version changed before approval', 'QUOTATION_REVISION_CONFLICT');
+        }
+        if (
+          request.body?.expectedUpdatedAt !== undefined &&
+          v.updatedAt.toISOString() !== new Date(request.body.expectedUpdatedAt).toISOString()
+        ) {
+          throw new ConflictError('Quotation draft was modified before approval', 'QUOTATION_REVISION_CONFLICT');
+        }
         if (v.isLocked) throw new ConflictError('Version is already locked/sent');
 
         await tx.quotationVersion.update({
@@ -819,6 +873,12 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         summary: 'Lock quotation version immutably, generate secure customer link & queue WhatsApp send',
         security: [{ bearerAuth: [] }],
         params: z.object({ quotationId: z.string().uuid() }),
+        body: z
+          .object({
+            expectedVersion: z.number().int().positive().optional(),
+            expectedUpdatedAt: z.string().datetime().optional(),
+          })
+          .optional(),
       },
     },
     async (request, reply) => {
@@ -827,7 +887,7 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
       assertPermission(principal, 'quotations.write');
 
       const result = await withTenantDb(principal.tenantId, async (tx) => {
-        await tx.$executeRaw`SELECT 1 FROM quotations WHERE id = ${request.params.quotationId}::uuid FOR UPDATE`;
+        await tx.$executeRaw`SELECT 1 FROM quotations WHERE id = ${request.params.quotationId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const quote = await tx.quotation.findFirst({
           where: { id: request.params.quotationId, tenantId: principal.tenantId! },
           include: { versions: { orderBy: { versionNumber: 'desc' }, take: 1 } },
@@ -843,6 +903,15 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
         }
 
         const v = quote.versions[0];
+        if (request.body?.expectedVersion !== undefined && request.body.expectedVersion !== v.versionNumber) {
+          throw new ConflictError('Quotation version changed before send', 'QUOTATION_REVISION_CONFLICT');
+        }
+        if (
+          request.body?.expectedUpdatedAt !== undefined &&
+          v.updatedAt.toISOString() !== new Date(request.body.expectedUpdatedAt).toISOString()
+        ) {
+          throw new ConflictError('Quotation draft was modified before send', 'QUOTATION_REVISION_CONFLICT');
+        }
         if (v.isLocked || !['DRAFT', 'APPROVED_INTERNALLY'].includes(v.status)) {
           throw new ConflictError(
             `Quotation version v${v.versionNumber} is already ${v.status} and cannot be re-sent; create a revision instead`,
@@ -1104,7 +1173,7 @@ export async function registerQuotationRoutes(app: FastifyInstance): Promise<voi
           customerPhone: customer.phoneE164,
           siteLabel: site.label,
           siteAddress: `${site.addressLine1}, ${site.city}`,
-          issuedAt: (v.sentAt ?? v.createdAt).toISOString().slice(0, 10),
+          issuedAt: v.sentAt ? v.sentAt.toISOString().slice(0, 10) : null,
           validUntil: v.validUntil ? v.validUntil.toISOString().slice(0, 10) : null,
           inspectionSummary: v.inspectionSummaryText,
           termsAndConditions: v.termsAndConditions,

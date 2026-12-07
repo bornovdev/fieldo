@@ -178,7 +178,7 @@ export async function registerStaffRoutes(app: FastifyInstance): Promise<void> {
       assertPermission(principal, 'staff.manage');
 
       const updated = await withPlatformBypassDb(async (tx) => {
-        await tx.$executeRaw`SELECT 1 FROM tenant_users WHERE id = ${request.params.staffId}::uuid FOR UPDATE`;
+        await tx.$executeRaw`SELECT 1 FROM tenant_users WHERE id = ${request.params.staffId}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const existing = await tx.tenantUser.findFirst({
           where: { id: request.params.staffId, tenantId: principal.tenantId! },
           include: { role: true },

@@ -127,25 +127,47 @@ async function main() {
     });
   }
 
-  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_SEED !== 'true') {
-    console.log('Skipping demo and platformAdmin fixtures in production (set ALLOW_DEMO_SEED=true to override).');
+  if (process.env.ALLOW_DEMO_SEED !== 'true') {
+    const adminEmail = process.env.PLATFORM_ADMIN_EMAIL?.trim().toLowerCase();
+    const adminPassword = process.env.PLATFORM_ADMIN_PASSWORD;
+    if (adminEmail && adminPassword) {
+      const existing = await prisma.user.findUnique({ where: { email: adminEmail } });
+      if (!existing) {
+        const passwordHash = await argon2.hash(adminPassword);
+        await prisma.user.create({
+          data: {
+            email: adminEmail,
+            fullName: 'Fieldo Platform Admin',
+            passwordHash,
+            platformRole: PlatformRole.PLATFORM_ADMIN,
+            isActive: true,
+          },
+        });
+        console.log(`Bootstrapped platform admin account: ${adminEmail}`);
+      }
+    }
+    console.log('Skipping demo fixtures (set ALLOW_DEMO_SEED=true to seed demo data).');
     return;
   }
 
   const defaultPassHash = await argon2.hash('Fieldo@2026');
 
   // Platform Super Admin
-  const platformAdmin = await prisma.user.upsert({
-    where: { email: 'admin@fieldo.com' },
-    update: { fullName: 'Fieldo Platform Admin', platformRole: PlatformRole.PLATFORM_ADMIN, isActive: true },
-    create: {
-      email: 'admin@fieldo.com',
-      fullName: 'Fieldo Platform Admin',
-      passwordHash: defaultPassHash,
-      platformRole: PlatformRole.PLATFORM_ADMIN,
-      isActive: true,
-    },
-  });
+  const existingAdmin = await prisma.user.findUnique({ where: { email: 'admin@fieldo.com' } });
+  if (existingAdmin && existingAdmin.platformRole !== PlatformRole.PLATFORM_ADMIN) {
+    throw new Error('Cannot seed demo platform admin: non-demo account already exists for admin@fieldo.com');
+  }
+  const platformAdmin =
+    existingAdmin ??
+    (await prisma.user.create({
+      data: {
+        email: 'admin@fieldo.com',
+        fullName: 'Fieldo Platform Admin',
+        passwordHash: defaultPassHash,
+        platformRole: PlatformRole.PLATFORM_ADMIN,
+        isActive: true,
+      },
+    }));
 
   // Demo Tenant: Sparkle Care Kochi
   const demoTenant = await prisma.tenant.upsert({
@@ -249,27 +271,31 @@ async function main() {
     create: { tenantId: demoTenant.id, userId: ramesh.id, roleId: supervisorRoleId, isActive: true },
   });
 
-  // Phase 1B Starter Service Catalogue & Templates for demo tenant
-  const catDeepClean = await prisma.serviceCategory.upsert({
-    where: { tenantId_name: { tenantId: demoTenant.id, name: 'Home Deep Cleaning' } },
-    update: {},
-    create: {
-      tenantId: demoTenant.id,
-      name: 'Home Deep Cleaning',
-      description: 'Full residential floor, wall, fixture and sanitization services',
-      sortOrder: 1,
-    },
-  });
+  // Phase 1B Starter Service Catalogue & Templates for demo tenant (under bypass_rls)
+  const { catDeepClean, catSpecialized } = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
+    const deep = await tx.serviceCategory.upsert({
+      where: { tenantId_name: { tenantId: demoTenant.id, name: 'Home Deep Cleaning' } },
+      update: {},
+      create: {
+        tenantId: demoTenant.id,
+        name: 'Home Deep Cleaning',
+        description: 'Full residential floor, wall, fixture and sanitization services',
+        sortOrder: 1,
+      },
+    });
 
-  const catSpecialized = await prisma.serviceCategory.upsert({
-    where: { tenantId_name: { tenantId: demoTenant.id, name: 'Specialized Surfaces & Units' } },
-    update: {},
-    create: {
-      tenantId: demoTenant.id,
-      name: 'Specialized Surfaces & Units',
-      description: 'Targeted bathroom, kitchen, window and upholstery cleaning',
-      sortOrder: 2,
-    },
+    const spec = await tx.serviceCategory.upsert({
+      where: { tenantId_name: { tenantId: demoTenant.id, name: 'Specialized Surfaces & Units' } },
+      update: {},
+      create: {
+        tenantId: demoTenant.id,
+        name: 'Specialized Surfaces & Units',
+        description: 'Targeted bathroom, kitchen, window and upholstery cleaning',
+        sortOrder: 2,
+      },
+    });
+    return { catDeepClean: deep, catSpecialized: spec };
   });
 
   const checklistRoom = await prisma.checklistTemplate.upsert({
@@ -498,9 +524,9 @@ async function main() {
         data: {
           tenantId: demoTenant.id,
           appointmentId: apt.id,
-          customerId: custMeera.id,
-          siteId: siteGreenwood.id,
-          inspectorTenantUserId: rameshMembership.id,
+          customerId: apt.customerId,
+          siteId: apt.siteId,
+          inspectorTenantUserId: apt.inspectorTenantUserId ?? rameshMembership.id,
           status: 'IN_PROGRESS',
           propertyType: '3 BHK Apartment',
           rooms: {

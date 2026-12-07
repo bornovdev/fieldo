@@ -22,7 +22,31 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
         querystring: z.object({
           q: z.string().optional(),
           limit: z.coerce.number().int().min(1).max(100).default(50),
+          cursor: z.string().uuid().optional().describe('Customer ID cursor from meta.nextCursor to fetch the next page'),
         }),
+        response: {
+          200: z.object({
+            data: z.array(
+              z.object({
+                id: z.string().uuid(),
+                tenantId: z.string().uuid(),
+                fullName: z.string(),
+                phoneE164: z.string(),
+                email: z.string().nullable(),
+                notes: z.string().nullable(),
+                createdAt: z.date(),
+                updatedAt: z.date(),
+                sites: z.array(z.record(z.unknown())),
+                _count: z.object({ enquiries: z.number().int(), sites: z.number().int() }),
+              }),
+            ),
+            meta: z.object({
+              requestId: z.string(),
+              nextCursor: z.string().uuid().nullable(),
+              hasMore: z.boolean(),
+            }),
+          }),
+        },
       },
     },
     async (request, reply) => {
@@ -31,8 +55,21 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
       assertPermission(principal, 'customers.read_all');
 
       const search = request.query.q?.trim();
-      const customers = await withTenantDb(principal.tenantId, (tx) =>
-        tx.customer.findMany({
+      const { limit, cursor } = request.query;
+      const rows = await withTenantDb(principal.tenantId, async (tx) => {
+        let normalizedSearchPhone: string | null = null;
+        if (search) {
+          try {
+            const tenant = await tx.tenant.findUnique({
+              where: { id: principal.tenantId! },
+              select: { countryCode: true },
+            });
+            normalizedSearchPhone = normalizePhoneE164(search, tenant?.countryCode ?? 'IN');
+          } catch {
+            normalizedSearchPhone = null;
+          }
+        }
+        return tx.customer.findMany({
           where: {
             tenantId: principal.tenantId!,
             ...(search
@@ -40,6 +77,7 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
                   OR: [
                     { fullName: { contains: search, mode: 'insensitive' } },
                     { phoneE164: { contains: search } },
+                    ...(normalizedSearchPhone ? [{ phoneE164: normalizedSearchPhone }] : []),
                     { email: { contains: search, mode: 'insensitive' } },
                   ],
                 }
@@ -49,12 +87,20 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
             sites: { orderBy: { createdAt: 'asc' } },
             _count: { select: { enquiries: true, sites: true } },
           },
-          orderBy: { createdAt: 'desc' },
-          take: request.query.limit,
-        }),
-      );
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: limit + 1,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        });
+      });
 
-      return reply.status(200).send({ data: customers, meta: { requestId: request.id } });
+      const hasMore = rows.length > limit;
+      const customers = hasMore ? rows.slice(0, limit) : rows;
+      const nextCursor = hasMore ? customers[customers.length - 1]?.id ?? null : null;
+
+      return reply.status(200).send({
+        data: customers,
+        meta: { requestId: request.id, nextCursor, hasMore },
+      });
     },
   );
 
@@ -73,11 +119,11 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
           notes: z.string().max(1000).nullable().optional(),
           site: z
             .object({
-              label: z.string().min(1).max(100),
-              propertyType: z.string().min(1).max(100),
-              addressLine1: z.string().min(2).max(250),
+              label: z.string().trim().min(1).max(100),
+              propertyType: z.string().trim().min(1).max(100),
+              addressLine1: z.string().trim().min(2).max(250),
               addressLine2: z.string().max(250).nullable().optional(),
-              city: z.string().min(1).max(100),
+              city: z.string().trim().min(1).max(100),
               postalCode: z.string().max(20).nullable().optional(),
               accessNotes: z.string().max(500).nullable().optional(),
             })
@@ -262,11 +308,11 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
         security: [{ bearerAuth: [] }],
         params: z.object({ customerId: z.string().uuid() }),
         body: z.object({
-          label: z.string().min(1).max(100),
-          propertyType: z.string().min(1).max(100),
-          addressLine1: z.string().min(2).max(250),
+          label: z.string().trim().min(1).max(100),
+          propertyType: z.string().trim().min(1).max(100),
+          addressLine1: z.string().trim().min(2).max(250),
           addressLine2: z.string().max(250).nullable().optional(),
-          city: z.string().min(1).max(100),
+          city: z.string().trim().min(1).max(100),
           postalCode: z.string().max(20).nullable().optional(),
           accessNotes: z.string().max(500).nullable().optional(),
           contactName: z.string().max(120).nullable().optional(),
@@ -321,11 +367,11 @@ export async function registerCustomerRoutes(app: FastifyInstance): Promise<void
         security: [{ bearerAuth: [] }],
         params: z.object({ siteId: z.string().uuid() }),
         body: z.object({
-          label: z.string().min(1).max(100).optional(),
-          propertyType: z.string().min(1).max(100).optional(),
-          addressLine1: z.string().min(2).max(250).optional(),
+          label: z.string().trim().min(1).max(100).optional(),
+          propertyType: z.string().trim().min(1).max(100).optional(),
+          addressLine1: z.string().trim().min(2).max(250).optional(),
           addressLine2: z.string().max(250).nullable().optional(),
-          city: z.string().min(1).max(100).optional(),
+          city: z.string().trim().min(1).max(100).optional(),
           postalCode: z.string().max(20).nullable().optional(),
           accessNotes: z.string().max(500).nullable().optional(),
           contactName: z.string().max(120).nullable().optional(),

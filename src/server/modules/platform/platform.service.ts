@@ -145,8 +145,8 @@ export async function queryTenantPeriodUsage(
       SELECT COUNT(*)::bigint AS cnt
       FROM appointments
       WHERE tenant_id = ${tenantId}::uuid
-        AND created_at >= ${periodStart}
-        AND created_at < ${periodEnd}
+        AND scheduled_start >= ${periodStart}
+        AND scheduled_start < ${periodEnd}
     `;
     appointmentsCount = Number(totalRes[0]?.cnt ?? 0n);
 
@@ -254,8 +254,8 @@ export async function queryAllTenantsPeriodUsage(
       SELECT tenant_id::text, COUNT(*)::bigint AS cnt
       FROM appointments
       WHERE tenant_id = ANY(${tenantIds}::uuid[])
-        AND created_at >= ${periodStart}
-        AND created_at < ${periodEnd}
+        AND scheduled_start >= ${periodStart}
+        AND scheduled_start < ${periodEnd}
       GROUP BY tenant_id
     `;
     for (const row of totalRows) {
@@ -579,6 +579,9 @@ export async function generatePlatformTenantInvoice(params: {
   if (params.periodEnd <= params.periodStart) {
     throw new ValidationError('periodEnd must be after periodStart');
   }
+  if (params.periodEnd > new Date()) {
+    throw new ValidationError('Cannot generate a platform invoice for an open or future billing period');
+  }
 
   return withPlatformBypassDb(async (tx) => {
     const tenant = await tx.tenant.findUnique({
@@ -718,7 +721,9 @@ export async function voidPlatformInvoice(params: {
     await tx.$executeRaw`SELECT 1 FROM platform_tenant_invoices WHERE id = ${params.invoiceId}::uuid FOR UPDATE`;
     const invoice = await tx.platformTenantInvoice.findUnique({ where: { id: params.invoiceId } });
     if (!invoice) throw new NotFoundError('Platform invoice not found');
-    if (invoice.status === 'VOID' || invoice.status === 'PAID' || new Decimal(invoice.paidAmount.toString()).gt(0)) {
+    const hasRecordedPayments = new Decimal(invoice.paidAmount.toString()).gt(0);
+    const isPaidNonZeroInvoice = invoice.status === 'PAID' && new Decimal(invoice.totalAmount.toString()).gt(0);
+    if (invoice.status === 'VOID' || hasRecordedPayments || isPaidNonZeroInvoice) {
       throw new ConflictError('Cannot void an invoice that is already void or has recorded payments');
     }
 

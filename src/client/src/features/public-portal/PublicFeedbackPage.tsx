@@ -40,7 +40,16 @@ export function PublicFeedbackPage() {
       void qc.invalidateQueries({ queryKey: ['public-feedback', token] });
       setErrorMsg(null);
     },
-    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to submit feedback'),
+    onError: async (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Unable to submit feedback';
+      setErrorMsg(msg);
+      if (!(err instanceof ApiError) || err.status >= 500 || err.status === 409) {
+        const refreshed = await fbQuery.refetch();
+        if (refreshed.data?.status === 'RECEIVED') {
+          setErrorMsg(null);
+        }
+      }
+    },
   });
 
   const fb = fbQuery.data;

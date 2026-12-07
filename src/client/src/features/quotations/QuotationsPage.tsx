@@ -7,14 +7,19 @@ import { StatusChip } from '@/design-system/components/StatusChip';
 
 interface QuotationVersionLine {
   id: string;
+  roomId?: string | null;
   roomName: string | null;
+  serviceId?: string | null;
   serviceName: string;
+  customerSpecification?: string | null;
+  measurementId?: string | null;
   quantity: string;
   unit: string;
   catalogUnitRate: string;
   unitRate: string;
   rateOverridden: boolean;
   rateOverrideReason: string | null;
+  lineDiscountAmount?: string;
   taxRatePercent: string;
   taxAmount: string;
   lineTotalAmount: string;
@@ -31,6 +36,8 @@ interface QuotationVersion {
   taxAmount: string;
   totalAmount: string;
   requiresInternalApproval: boolean;
+  validUntil?: string | null;
+  termsAndConditions?: string | null;
   sentAt: string | null;
   lines: QuotationVersionLine[];
 }
@@ -77,7 +84,7 @@ const STATUS_TONE: Record<string, 'orange' | 'green' | 'blue' | 'purple' | 'slat
 };
 
 export function QuotationsPage() {
-  const { hasPermission } = useAuth();
+  const { activeTenant, hasPermission } = useAuth();
   const canWrite = hasPermission('quotations.write');
   const canReadAll = hasPermission('quotations.read_all');
   const canApproveException = hasPermission('quotations.approve_exception');
@@ -91,25 +98,29 @@ export function QuotationsPage() {
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [draftValidDays, setDraftValidDays] = useState('15');
+  const [draftDiscount, setDraftDiscount] = useState('');
 
   const listQuery = useQuery({
-    queryKey: ['quotations'],
+    queryKey: ['quotations', activeTenant?.id],
     queryFn: () => apiRequest<QuotationListRow[]>('/quotations'),
   });
 
   const activeId = selectedId ?? listQuery.data?.[0]?.id ?? null;
 
   const detailQuery = useQuery({
-    queryKey: ['quotation', activeId],
+    queryKey: ['quotation', activeTenant?.id, activeId],
     queryFn: () => apiRequest<QuotationDetail>(`/quotations/${activeId}`),
     enabled: Boolean(activeId),
   });
 
   const inspectionsQuery = useQuery({
-    queryKey: ['inspections-for-quote'],
+    queryKey: ['inspections-for-quote', activeTenant?.id],
     queryFn: () => apiRequest<InspectionOption[]>('/inspections'),
     enabled: showCreate,
   });
+
+  const selectedInspectionId = inspectionId || inspectionsQuery.data?.[0]?.id || '';
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -133,7 +144,7 @@ export function QuotationsPage() {
     mutationFn: () => apiRequest(`/quotations/${activeId}/approve-internal`, { method: 'POST' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
-      void qc.invalidateQueries({ queryKey: ['quotation', activeId] });
+      void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, activeId] });
       setNotice('Internal exception approved.');
       setErrorMsg(null);
     },
@@ -148,7 +159,7 @@ export function QuotationsPage() {
       ),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
-      void qc.invalidateQueries({ queryKey: ['quotation', res.quotationId] });
+      void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, res.quotationId] });
       setShareLinks((prev) => ({
         ...prev,
         [res.quotationId]: { versionNumber: res.versionNumber, publicPath: res.publicPath },
@@ -163,10 +174,42 @@ export function QuotationsPage() {
     mutationFn: () => apiRequest(`/quotations/${activeId}/revisions`, { method: 'POST' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
-      void qc.invalidateQueries({ queryKey: ['quotation', activeId] });
+      void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, activeId] });
       setNotice('New editable draft version created.');
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to create revision'),
+  });
+
+  const updateDraftMut = useMutation({
+    mutationFn: (payload: { validDays: number; discountPercent: string; version: QuotationVersion }) =>
+      apiRequest(`/quotations/${activeId}/draft`, {
+        method: 'PATCH',
+        body: {
+          validDays: payload.validDays,
+          discountPercent: payload.discountPercent,
+          lines: payload.version.lines.map((l) => ({
+            roomId: l.roomId ?? null,
+            roomName: l.roomName,
+            serviceId: l.serviceId ?? null,
+            serviceName: l.serviceName,
+            customerSpecification: l.customerSpecification ?? null,
+            measurementId: l.measurementId ?? null,
+            quantity: l.quantity,
+            unit: l.unit,
+            unitRate: l.unitRate,
+            rateOverrideReason: l.rateOverrideReason,
+            lineDiscountAmount: l.lineDiscountAmount ?? '0',
+            taxRatePercent: l.taxRatePercent,
+          })),
+        },
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['quotations'] });
+      void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, activeId] });
+      setNotice('Draft validity and discount updated.');
+      setErrorMsg(null);
+    },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to update draft'),
   });
 
   const openPrintableDocument = async () => {
@@ -273,18 +316,23 @@ export function QuotationsPage() {
               type="number"
               min="0"
               max="100"
-              step="0.5"
+              step="0.01"
               placeholder="Discount %"
               value={discountPercent}
               onChange={(e) => setDiscountPercent(e.target.value)}
               className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm"
             />
           </div>
+          {inspectionsQuery.isSuccess && (inspectionsQuery.data ?? []).length === 0 && (
+            <div className="rounded-xl border border-[#E6D3C1] bg-[#FAF4EE] px-3 py-2 text-xs text-[#6D4123]">
+              No inspections available yet. Complete a site inspection before generating a quotation.
+            </div>
+          )}
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={createMut.isPending}
-              className="rounded-xl bg-[#83502D] px-4 py-2 text-sm font-semibold text-white"
+              disabled={inspectionsQuery.isLoading || !selectedInspectionId || createMut.isPending}
+              className="rounded-xl bg-[#83502D] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
             >
               {createMut.isPending ? 'Calculating...' : 'Create Draft Quotation'}
             </button>
@@ -359,6 +407,46 @@ export function QuotationsPage() {
                       <ShieldAlert className="h-3.5 w-3.5" />
                       <span>Approve Exception</span>
                     </button>
+                  )}
+                  {canWrite && !activeVersion.isLocked && activeVersion.lines.length > 0 && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const days = Math.max(1, Math.min(365, Number(draftValidDays) || 15));
+                        const disc = draftDiscount.trim() || activeVersion.discountPercent;
+                        updateDraftMut.mutate({ validDays: days, discountPercent: disc, version: activeVersion });
+                      }}
+                      className="flex flex-wrap items-center gap-2 rounded-xl border border-[#EEF0F4] bg-[#F9FAFB] px-3 py-1.5 text-xs"
+                    >
+                      <label className="flex items-center gap-1 text-[#4B5563]">
+                        <span>Valid (days)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={draftValidDays}
+                          onChange={(e) => setDraftValidDays(e.target.value)}
+                          className="w-16 rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[#4B5563]">
+                        <span>Discount %</span>
+                        <input
+                          type="text"
+                          placeholder={activeVersion.discountPercent}
+                          value={draftDiscount}
+                          onChange={(e) => setDraftDiscount(e.target.value)}
+                          className="w-16 rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-xs"
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={updateDraftMut.isPending}
+                        className="rounded-lg bg-[#1F2937] px-2.5 py-1 font-semibold text-white disabled:opacity-60"
+                      >
+                        {updateDraftMut.isPending ? 'Saving...' : 'Update Draft'}
+                      </button>
+                    </form>
                   )}
                   {canWrite && !activeVersion.isLocked && (
                     <button

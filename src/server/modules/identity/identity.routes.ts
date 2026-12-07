@@ -98,6 +98,9 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
       schema: {
         tags: ['Auth'],
         summary: 'Rotate refresh token and issue new access token',
+        description:
+          'Browser clients authenticate via the HttpOnly `fieldo_refresh_token` cookie (`refreshCookieAuth`) with an empty body or `{}`. Mobile clients pass `refreshToken` in the JSON body.',
+        security: [{ refreshCookieAuth: [] }, {}],
         body: z
           .object({
             refreshToken: z.string().min(10).optional(),
@@ -161,9 +164,21 @@ export async function registerIdentityRoutes(app: FastifyInstance): Promise<void
       const cookieToken = request.cookies?.fieldo_refresh_token;
 
       if (authHeader && /^Bearer\s+/i.test(authHeader)) {
-        await authenticateRequest(request, reply);
-        const principal = requirePrincipal(request);
-        await logoutSession(principal);
+        let authed = false;
+        try {
+          await authenticateRequest(request, reply);
+          authed = true;
+        } catch (err) {
+          if (err instanceof UnauthorizedError && cookieToken) {
+            await logoutByRefreshToken(cookieToken);
+          } else {
+            throw err;
+          }
+        }
+        if (authed) {
+          const principal = requirePrincipal(request);
+          await logoutSession(principal);
+        }
       } else if (cookieToken) {
         await logoutByRefreshToken(cookieToken);
       } else {

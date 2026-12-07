@@ -20,7 +20,7 @@
     "test:integration": "vitest run tests/integration",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "prisma:deploy": "prisma migrate deploy && npm run prisma:rls",
+    "prisma:deploy": "prisma migrate deploy && npm run prisma:rls && npm run prisma:seed",
     "prisma:rls": "prisma db execute --file prisma/rls.sql --schema prisma/schema.prisma",
     "prisma:seed": "tsx prisma/seed.ts",
     "openapi:export": "tsx src/server/app/export-openapi.ts"

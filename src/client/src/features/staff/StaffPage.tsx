@@ -123,7 +123,11 @@ export function StaffPage() {
             <h2 className="text-base font-bold text-[#111827]">New Staff Member</h2>
             <button
               type="button"
-              onClick={() => setShowAdd(false)}
+              onClick={() => {
+                setShowAdd(false);
+                setPassword('');
+                setFormError(null);
+              }}
               className="text-xs font-semibold text-[#6B7280] hover:text-[#111827]"
             >
               Cancel
@@ -138,8 +142,11 @@ export function StaffPage() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Full Name</label>
+              <label htmlFor="staff-full-name" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Full Name
+              </label>
               <input
+                id="staff-full-name"
                 required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
@@ -147,8 +154,11 @@ export function StaffPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Email</label>
+              <label htmlFor="staff-email" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Email
+              </label>
               <input
+                id="staff-email"
                 type="email"
                 required
                 value={email}
@@ -157,8 +167,11 @@ export function StaffPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Phone (E.164)</label>
+              <label htmlFor="staff-phone" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Phone (E.164)
+              </label>
               <input
+                id="staff-phone"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+919876543210"
@@ -166,8 +179,11 @@ export function StaffPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Role</label>
+              <label htmlFor="staff-role" className="mb-1 block text-xs font-semibold text-[#4B5563]">
+                Role
+              </label>
               <select
+                id="staff-role"
                 value={roleCode}
                 onChange={(e) =>
                   setRoleCode(e.target.value as 'OPERATIONS_ADMIN' | 'SUPERVISOR' | 'TENANT_OWNER')
@@ -180,10 +196,11 @@ export function StaffPage() {
               </select>
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold text-[#4B5563]">
+              <label htmlFor="staff-password" className="mb-1 block text-xs font-semibold text-[#4B5563]">
                 Temporary Password (min 8 chars)
               </label>
               <input
+                id="staff-password"
                 type="password"
                 required
                 minLength={8}

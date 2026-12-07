@@ -44,7 +44,7 @@ interface InspectionDetail {
     name: string;
     measurements: MeasurementRow[];
   }>;
-  measurements: MeasurementRow[];
+  measurements?: MeasurementRow[];
 }
 
 export function InspectionsPage() {
@@ -81,6 +81,14 @@ export function InspectionsPage() {
 
   useEffect(() => {
     setActiveRoomId('');
+    setNewRoomName('');
+    setLength('');
+    setBreadth('');
+    setHeight('');
+    setCount('');
+    setDirectValue('');
+    setLabel('');
+    setErrorMsg(null);
   }, [activeInspectionId]);
 
   const addRoomMut = useMutation({
@@ -116,30 +124,33 @@ export function InspectionsPage() {
       const targetInspId = activeInspectionId;
       const rooms = detailQuery.data?.rooms ?? [];
       const validRoom = rooms.find((r) => r.id === activeRoomId) ?? rooms[0];
+      const submittedDraft = { length, breadth, height, count, directValue, label };
       return apiRequest(`/inspections/${targetInspId}/measurements`, {
         method: 'POST',
         body: {
           roomId: validRoom?.id ?? undefined,
-          label: label || undefined,
+          label: submittedDraft.label || undefined,
           measurementType: mType,
           inputUnit,
-          ...(mType === 'AREA' || mType === 'VOLUME' || mType === 'PERIMETER' ? { length, breadth } : {}),
-          ...(mType === 'VOLUME' ? { height } : {}),
-          ...(mType === 'COUNT' ? { count } : {}),
-          ...(mType === 'DIRECT_AREA' ? { directValue } : {}),
+          ...(mType === 'AREA' || mType === 'VOLUME' || mType === 'PERIMETER'
+            ? { length: submittedDraft.length, breadth: submittedDraft.breadth }
+            : {}),
+          ...(mType === 'VOLUME' ? { height: submittedDraft.height } : {}),
+          ...(mType === 'COUNT' ? { count: submittedDraft.count } : {}),
+          ...(mType === 'DIRECT_AREA' ? { directValue: submittedDraft.directValue } : {}),
         },
-      }).then((res) => ({ targetInspId, res }));
+      }).then((res) => ({ targetInspId, submittedDraft, res }));
     },
-    onSuccess: ({ targetInspId }) => {
+    onSuccess: ({ targetInspId, submittedDraft }) => {
       void qc.invalidateQueries({ queryKey: ['inspections'] });
       void qc.invalidateQueries({ queryKey: ['inspection', targetInspId] });
       if (targetInspId === activeInspectionId) {
-        setLength('');
-        setBreadth('');
-        setHeight('');
-        setCount('');
-        setDirectValue('');
-        setLabel('');
+        setLength((cur) => (cur === submittedDraft.length ? '' : cur));
+        setBreadth((cur) => (cur === submittedDraft.breadth ? '' : cur));
+        setHeight((cur) => (cur === submittedDraft.height ? '' : cur));
+        setCount((cur) => (cur === submittedDraft.count ? '' : cur));
+        setDirectValue((cur) => (cur === submittedDraft.directValue ? '' : cur));
+        setLabel((cur) => (cur === submittedDraft.label ? '' : cur));
         setErrorMsg(null);
       }
     },
@@ -199,6 +210,18 @@ export function InspectionsPage() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-2.5 lg:col-span-4">
+          {listQuery.isError && !listQuery.data && (
+            <div className="snap-card flex flex-col items-center gap-3 p-6 text-center">
+              <p className="text-sm font-medium text-[#DC2626]">Failed to load inspections.</p>
+              <button
+                type="button"
+                onClick={() => void listQuery.refetch()}
+                className="rounded-xl bg-[#83502D] px-4 py-2 text-xs font-semibold text-white"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {(listQuery.data ?? []).map((item) => (
             <button
               key={item.id}
@@ -282,7 +305,7 @@ export function InspectionsPage() {
                 </div>
               </div>
 
-              {detail.status !== 'APPROVED' && (
+              {detail.status !== 'APPROVED' && detail.status !== 'SUBMITTED' && (
                 <>
                   {/* Add Room */}
                   <form
@@ -474,7 +497,7 @@ export function InspectionsPage() {
                   <div key={rm.id} className="rounded-2xl border border-[#EEF0F4] p-4">
                     <div className="flex items-center justify-between">
                       <h3 className="font-bold text-[#111827]">{rm.name}</h3>
-                      {detail.status !== 'APPROVED' && (
+                      {detail.status !== 'APPROVED' && detail.status !== 'SUBMITTED' && (
                         <button
                           type="button"
                           onClick={() => dupRoomMut.mutate(rm.id)}
@@ -516,6 +539,33 @@ export function InspectionsPage() {
                     </div>
                   </div>
                 ))}
+                {(() => {
+                  const siteLevel = (detail.measurements ?? []).filter((m) => m.roomId === null);
+                  if (siteLevel.length === 0) return null;
+                  return (
+                    <div className="rounded-2xl border border-[#EEF0F4] p-4">
+                      <h3 className="font-bold text-[#111827]">Site-Level Measurements</h3>
+                      <div className="mt-2 space-y-1.5">
+                        {siteLevel.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex flex-wrap items-center justify-between rounded-xl bg-[#F9FAFB] px-3 py-2 text-xs"
+                          >
+                            <span className="font-semibold text-[#111827]">
+                              {m.label || m.measurementType}
+                            </span>
+                            <div className="font-bold text-[#83502D]">
+                              {m.calculatedQuantity} {m.calculatedUnit}
+                              <span className="ml-2 font-normal text-[#9CA3AF]">
+                                ({m.canonicalQuantity} {m.canonicalUnit})
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           ) : detailQuery.isError && activeInspectionId ? (

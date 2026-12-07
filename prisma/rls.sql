@@ -19,9 +19,7 @@ BEGIN
       RAISE EXCEPTION 'Existing role fieldo_tenant_user must not have SUPERUSER privilege';
     END IF;
 
-    IF v_bypass THEN
-      ALTER ROLE fieldo_tenant_user NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
-    END IF;
+    ALTER ROLE fieldo_tenant_user NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
   END IF;
 END $$;
 
@@ -34,13 +32,12 @@ ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_logs FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS audit_logs_tenant_select_policy ON audit_logs;
 CREATE POLICY audit_logs_tenant_select_policy ON audit_logs FOR SELECT USING (
-  current_setting('app.bypass_rls', true) = 'true'
+  (current_user <> 'fieldo_tenant_user' AND current_setting('app.bypass_rls', true) = 'true')
   OR tenant_id::text = current_setting('app.current_tenant_id', true)
 );
 DROP POLICY IF EXISTS audit_logs_tenant_insert_policy ON audit_logs;
 CREATE POLICY audit_logs_tenant_insert_policy ON audit_logs FOR INSERT WITH CHECK (
-  current_setting('app.bypass_rls', true) = 'true'
-  OR tenant_id IS NULL
+  (current_user <> 'fieldo_tenant_user' AND current_setting('app.bypass_rls', true) = 'true')
   OR tenant_id::text = current_setting('app.current_tenant_id', true)
 );
 -- Note: If the runtime DATABASE_URL role differs from the migration/RLS admin role,
@@ -102,10 +99,10 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_policy ON %I', tbl);
       EXECUTE format(
         'CREATE POLICY tenant_isolation_policy ON %I USING (
-          current_setting(''app.bypass_rls'', true) = ''true''
+          (current_user <> ''fieldo_tenant_user'' AND current_setting(''app.bypass_rls'', true) = ''true'')
           OR tenant_id::text = current_setting(''app.current_tenant_id'', true)
         ) WITH CHECK (
-          current_setting(''app.bypass_rls'', true) = ''true''
+          (current_user <> ''fieldo_tenant_user'' AND current_setting(''app.bypass_rls'', true) = ''true'')
           OR tenant_id::text = current_setting(''app.current_tenant_id'', true)
         )',
         tbl

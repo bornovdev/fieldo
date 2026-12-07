@@ -23,12 +23,8 @@ export function KpiCard({
   label: string;
   onClick?: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="snap-card group flex w-full items-center justify-between p-4 text-left transition hover:-translate-y-0.5 hover:border-[#DEC6B1] hover:shadow-md"
-    >
+  const content = (
+    <>
       <div className="flex items-center gap-3.5">
         <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${ICON_BG[tone]}`}>
           <Icon className="h-5 w-5" />
@@ -38,7 +34,27 @@ export function KpiCard({
           <div className="text-xs font-medium text-[#6B7280]">{label}</div>
         </div>
       </div>
-      <ChevronRight className="h-4 w-4 text-[#9CA3AF] transition group-hover:translate-x-0.5 group-hover:text-[#83502D]" />
+      {onClick && (
+        <ChevronRight className="h-4 w-4 text-[#9CA3AF] transition group-hover:translate-x-0.5 group-hover:text-[#83502D]" />
+      )}
+    </>
+  );
+
+  if (!onClick) {
+    return (
+      <div className="snap-card flex w-full items-center justify-between p-4 text-left">
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="snap-card group flex w-full items-center justify-between p-4 text-left transition hover:-translate-y-0.5 hover:border-[#DEC6B1] hover:shadow-md"
+    >
+      {content}
     </button>
   );
 }

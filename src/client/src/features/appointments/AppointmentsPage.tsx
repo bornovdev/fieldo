@@ -44,7 +44,7 @@ const STATUS_TONE: Record<string, 'orange' | 'green' | 'blue' | 'purple' | 'slat
 };
 
 export function AppointmentsPage() {
-  const { hasPermission } = useAuth();
+  const { activeTenant, hasPermission } = useAuth();
   const canManage = hasPermission('appointments.manage');
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -75,14 +75,18 @@ export function AppointmentsPage() {
     enabled: showBook && canManage,
   });
 
+  const selectedSlot =
+    (availQuery.data?.slots ?? []).find((s) => s.start === selectedSlotStart) ?? null;
+
   const customersQuery = useQuery({
     queryKey: ['customers-for-appts'],
     queryFn: () => apiRequest<CustomerOption[]>('/customers'),
     enabled: showBook && canManage,
   });
 
-  const selectedSlot =
-    (availQuery.data?.slots ?? []).find((s) => s.start === selectedSlotStart) ?? null;
+  const selectedSupervisorEligible =
+    !supervisorId ||
+    Boolean(selectedSlot?.eligibleSupervisors.some((s) => s.tenantUserId === supervisorId));
 
   const activeCustomer =
     (customersQuery.data ?? []).find((c) => c.id === customerId) ?? customersQuery.data?.[0] ?? null;
@@ -153,12 +157,12 @@ export function AppointmentsPage() {
           scheduledEnd: endIso,
           reason: rescheduleReason,
         },
-      }).then((res) => ({ targetId: target.id, res }));
+      }).then((res) => ({ target, res }));
     },
-    onSuccess: ({ targetId }) => {
+    onSuccess: ({ target }) => {
       void qc.invalidateQueries({ queryKey: ['appointments'] });
       void qc.invalidateQueries({ queryKey: ['availability'] });
-      setRescheduleTarget((cur) => (cur?.id === targetId ? null : cur));
+      setRescheduleTarget((cur) => (cur === target ? null : cur));
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Reschedule conflict'),
@@ -316,12 +320,31 @@ export function AppointmentsPage() {
             <label className="mb-2 block text-xs font-semibold text-[#4B5563]">
               Available Slots (Checked Against Supervisor Schedules &amp; Buffer)
             </label>
+            {customersQuery.isError && (
+              <div className="mb-2 flex items-center justify-between rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#DC2626]">
+                <span>Failed to load customers for booking.</span>
+                <button type="button" onClick={() => void customersQuery.refetch()} className="font-semibold underline">
+                  Retry
+                </button>
+              </div>
+            )}
+            {availQuery.isError ? (
+              <div className="flex items-center justify-between rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#DC2626]">
+                <span>Failed to load available slots for {slotDate}.</span>
+                <button type="button" onClick={() => void availQuery.refetch()} className="font-semibold underline">
+                  Retry
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               {(availQuery.data?.slots ?? []).map((slot) => {
                 const isSelected = selectedSlot?.start === slot.start;
-                const timeLabel = new Date(slot.start).toLocaleTimeString([], {
+                const timeLabel = new Date(slot.start).toLocaleString([], {
+                  month: 'short',
+                  day: 'numeric',
                   hour: '2-digit',
                   minute: '2-digit',
+                  ...(activeTenant?.timezone ? { timeZone: activeTenant.timezone } : {}),
                 });
                 return (
                   <button
@@ -348,6 +371,7 @@ export function AppointmentsPage() {
                 );
               })}
             </div>
+            )}
           </div>
 
           {selectedSlot && (
@@ -384,7 +408,13 @@ export function AppointmentsPage() {
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={!selectedSlot || !activeSiteId || createMut.isPending}
+              disabled={
+                !selectedSlot ||
+                !selectedSlot.available ||
+                !selectedSupervisorEligible ||
+                !activeSiteId ||
+                createMut.isPending
+              }
               className="rounded-xl bg-[#83502D] px-5 py-2 text-sm font-semibold text-white hover:bg-[#6D4123] disabled:opacity-50"
             >
               {createMut.isPending ? 'Confirming...' : 'Confirm & Lock Appointment'}
@@ -525,7 +555,7 @@ export function AppointmentsPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {apt.status !== 'CANCELLED' && (
+                {(apt.inspection || (apt.status !== 'CANCELLED' && apt.status !== 'NO_SHOW' && apt.status !== 'COMPLETED')) && (
                   <button
                     type="button"
                     onClick={() =>
@@ -540,29 +570,30 @@ export function AppointmentsPage() {
                   </button>
                 )}
                 {canManage && apt.status === 'CONFIRMED' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRescheduleTarget(apt);
-                        setRescheduleStart(toLocalInput(apt.scheduledStart));
-                        setRescheduleEnd(toLocalInput(apt.scheduledEnd));
-                        setRescheduleReason('');
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#374151]"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      <span>Reschedule</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => cancelMut.mutate(apt.id)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#6B7280]"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      <span>Cancel</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    disabled={rescheduleMut.isPending}
+                    onClick={() => {
+                      setRescheduleTarget(apt);
+                      setRescheduleStart(toLocalInput(apt.scheduledStart));
+                      setRescheduleEnd(toLocalInput(apt.scheduledEnd));
+                      setRescheduleReason('');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#374151] disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Reschedule</span>
+                  </button>
+                )}
+                {canManage && (apt.status === 'CONFIRMED' || apt.status === 'REQUESTED') && (
+                  <button
+                    type="button"
+                    onClick={() => cancelMut.mutate(apt.id)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#6B7280]"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    <span>Cancel</span>
+                  </button>
                 )}
               </div>
             </div>

@@ -56,6 +56,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
 
   const restoreSession = useCallback(async () => {
+    if (logoutPromiseRef.current) return;
     const gen = bumpAuthGeneration();
     setState((prev) => ({ ...prev, loading: true, sessionError: null }));
     try {
@@ -126,16 +127,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return logoutPromiseRef.current;
     }
     const promise = (async () => {
+      let logoutFailedMessage: string | null = null;
       try {
         await apiRequest('/auth/logout', { method: 'POST', skipAuthRetry: true });
-      } catch {
-        // Always clear local session state even if network logout fails
+      } catch (err) {
+        logoutFailedMessage =
+          err instanceof Error
+            ? `Signed out locally, but server sign-out failed: ${err.message}`
+            : 'Signed out locally, but server sign-out did not complete.';
       } finally {
         bumpAuthGeneration();
         await queryClient.cancelQueries();
         queryClient.clear();
         setAccessToken(null);
-        setState({ user: null, activeTenant: null, permissions: [], loading: false, sessionError: null });
+        setState({
+          user: null,
+          activeTenant: null,
+          permissions: [],
+          loading: false,
+          sessionError: logoutFailedMessage,
+        });
         logoutPromiseRef.current = null;
       }
     })();

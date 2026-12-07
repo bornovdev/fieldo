@@ -469,51 +469,25 @@ backend APIs and domain use cases, not only by hiding UI controls.
 
 ## 6.3 Permission matrix (MVP baseline)
 
-  ------------------------------------------------------------------------------------
-  Capability                             Owner     Operations Admin         Supervisor
-  ------------------------- ------------------ -------------------- ------------------
-  Tenant settings                         Full   Limited/configured                 No
-
-  Users/staff                             Full  Manage if permitted        Own profile
-
-  All customers/sites                      Yes                  Yes Assigned work only
-
-  Enquiries                                Yes                  Yes   Assigned/related
-                                                                                  only
-
-  Appointments                             Yes                  Yes           Assigned
-                                                                          appointments
-
-  Service catalogue/rates                 Full           Configured          Read-only
-
-  Inspection/measurements                  Yes                  Yes     Assigned sites
-
-  Modify rate                     Configurable         Configurable Only if explicitly
-                                                                               enabled
-
-  Discount                        Configurable         Configurable Only if explicitly
-                                                                               enabled
-
-  Approve price exception                  Yes        If authorized                 No
-
-  Quotations                               All                  All     Assigned quote
-                                                                                  only
-
-  Schedule service                         Yes                  Yes      View assigned
-
-  Job execution/checklists                 Yes                  Yes      Assigned jobs
-
-  Invoice create/issue                     Yes        If authorized                 No
-
-  Record payment                           Yes        If authorized      If explicitly
-                                                                               allowed
-
-  Change invoice                  Yes, audited        If explicitly                 No
-  amount/write-off                                       authorized 
-
-  Reports/finance                         Full           Configured       Own assigned
-                                                                          metrics only
-  ------------------------------------------------------------------------------------
+| Capability | Owner | Operations Admin | Supervisor |
+| --- | --- | --- | --- |
+| Tenant settings | Full | Limited/configured | No |
+| Users/staff | Full | Manage if permitted | Own profile |
+| All customers/sites | Yes | Yes | Assigned work only |
+| Enquiries | Yes | Yes | Assigned/related only |
+| Appointments | Yes | Yes | Assigned appointments |
+| Service catalogue/rates | Full | Configured | Read-only |
+| Inspection/measurements | Yes | Yes | Assigned sites |
+| Modify rate | Configurable | Configurable | Only if explicitly enabled |
+| Discount | Configurable | Configurable | Only if explicitly enabled |
+| Approve price exception | Yes | If authorized | No |
+| Quotations | All | All | Assigned quote only |
+| Schedule service | Yes | Yes | View assigned |
+| Job execution/checklists | Yes | Yes | Assigned jobs |
+| Invoice create/issue | Yes | If authorized | No |
+| Record payment | Yes | If authorized | If explicitly allowed |
+| Change invoice amount/write-off | Yes, audited | If explicitly authorized | No |
+| Reports/finance | Full | Configured | Own assigned metrics only |
 
 A supervisor must not see tenant-wide customer lists, other supervisors'
 assignments, business financial reports or unrelated records.
@@ -738,23 +712,14 @@ manually calculate area.
 
 ## 8.1 Phase 1 built-in measurement types
 
-  ---------------------------------------------------------------------------
-  Measurement type  Inputs               Formula/output    Example unit
-  ----------------- -------------------- ----------------- ------------------
-  AREA              Length, breadth      L × B             sq ft / sq m
-
-  VOLUME            Length, breadth,     L × B × H         cu ft / cu m
-                    height                                 
-
-  PERIMETER         Length, breadth      2 × (L + B)       ft / m
-
-  COUNT             Number               Count value       piece / unit
-
-  DIRECT_AREA       Area value           Entered area      sq ft / sq m
-
-  FIXED_QUANTITY    Configured/entered   Quantity          service-specific
-                    quantity                               
-  ---------------------------------------------------------------------------
+| Measurement type | Inputs | Formula/output | Example unit |
+| --- | --- | --- | --- |
+| AREA | Length, breadth | L × B | sq ft / sq m |
+| VOLUME | Length, breadth, height | L × B × H | cu ft / cu m |
+| PERIMETER | Length, breadth | 2 × (L + B) | ft / m |
+| COUNT | Number | Count value | piece / unit |
+| DIRECT_AREA | Area value | Entered area | sq ft / sq m |
+| FIXED_QUANTITY | Configured/entered quantity | Quantity | service-specific |
 
 ## 8.2 Supervisor capture flow
 
@@ -1790,9 +1755,11 @@ Advanced analytics and custom report builder are Phase 2.
 
 ## 22.4 Scheduling
 
--   A supervisor cannot be assigned overlapping confirmed work.
--   Concurrent booking attempts cannot double-book.
--   Admin override is permission-checked and audited.
+-   Ordinary and concurrent booking requests cannot assign a supervisor to
+    overlapping confirmed work and must reject conflicts.
+-   Authorized admin conflict override (`appointments.override_conflict` via
+    `allowConflictOverride: true`) requires the override permission, an
+    explicit `overrideReason`, and records an audit entry for the overlap.
 -   Rescheduling retains history.
 
 ## 22.5 Payment
@@ -2058,7 +2025,9 @@ MVP is ready for pilot when a tenant can independently:
 
 1.  Activate its business and configure its profile, staff, services,
     rates and WhatsApp number.
-2.  Receive a WhatsApp enquiry and have it routed to the correct tenant.
+2.  Receive a WhatsApp enquiry and have it routed to the correct tenant
+    (currently pre-pilot: inbound WhatsApp webhook returns `501` until
+    external WhatsApp gateway setup is wired; manual enquiry intake is active).
 3.  Identify/create a customer and site without exposing another
     tenant's records.
 4.  Schedule and assign an inspection without double-booking.

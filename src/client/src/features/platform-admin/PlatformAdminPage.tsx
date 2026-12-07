@@ -63,8 +63,7 @@ export function PlatformAdminPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Create Tenant modal state
-  const [showNewTenant, setShowNewTenant] = useState(false);
-  const [newTenant, setNewTenant] = useState({
+  const INITIAL_NEW_TENANT = {
     name: '',
     slug: '',
     ownerFullName: '',
@@ -72,7 +71,12 @@ export function PlatformAdminPage() {
     ownerPassword: '',
     defaultCurrency: 'INR',
     defaultTimezone: 'Asia/Kolkata',
-  });
+  };
+  const [showNewTenant, setShowNewTenant] = useState(false);
+  const [newTenant, setNewTenant] = useState(INITIAL_NEW_TENANT);
+  const [pendingPayByInvoice, setPendingPayByInvoice] = useState<
+    Record<string, { key: string; method: string; paidAt: string }>
+  >({});
 
   // Billing Config modal state
   const [editingBilling, setEditingBilling] = useState<PlatformUsageRow | null>(null);
@@ -149,6 +153,7 @@ export function PlatformAdminPage() {
       void qc.invalidateQueries({ queryKey: ['platform-usage'] });
       void qc.invalidateQueries({ queryKey: ['platform-tenants'] });
       setShowNewTenant(false);
+      setNewTenant(INITIAL_NEW_TENANT);
       setNotice('Tenant onboarded successfully.');
       setErrorMsg(null);
     },
@@ -161,9 +166,9 @@ export function PlatformAdminPage() {
         method: 'PUT',
         body: params.body,
       }),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
       void qc.invalidateQueries({ queryKey: ['platform-usage'] });
-      setEditingBilling(null);
+      setEditingBilling((cur) => (cur?.tenantId === vars.tenantId ? null : cur));
       setNotice('Tenant billing rule updated.');
       setErrorMsg(null);
     },
@@ -199,25 +204,51 @@ export function PlatformAdminPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
       setNotice('Platform invoice issued.');
+      setErrorMsg(null);
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 409) {
+        void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
+      }
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to issue platform invoice');
     },
   });
 
   const payInvoiceMut = useMutation({
-    mutationFn: (inv: PlatformInvoiceRow) => {
-      const remaining = (Number(inv.totalAmount) - Number(inv.paidAmount)).toFixed(2);
-      return apiRequest(`/platform/invoices/${inv.id}/payments`, {
+    mutationFn: (params: { inv: PlatformInvoiceRow; key: string; method: string; paidAt: string }) => {
+      const remaining = (Number(params.inv.totalAmount) - Number(params.inv.paidAmount)).toFixed(2);
+      return apiRequest(`/platform/invoices/${params.inv.id}/payments`, {
         method: 'POST',
-        idempotencyKey: `plat-pay-${inv.id}-${Date.now()}`,
+        idempotencyKey: params.key,
         body: {
           amount: remaining,
-          method: 'BANK_TRANSFER',
-          paidAt: new Date().toISOString(),
+          method: params.method,
+          paidAt: params.paidAt,
         },
       });
     },
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
+      setPendingPayByInvoice((prev) => {
+        const next = { ...prev };
+        delete next[vars.inv.id];
+        return next;
+      });
       void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
       setNotice('Payment recorded for platform invoice.');
+      setErrorMsg(null);
+    },
+    onError: (err, vars) => {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        setPendingPayByInvoice((prev) => {
+          const next = { ...prev };
+          delete next[vars.inv.id];
+          return next;
+        });
+        if (err.status === 409) {
+          void qc.invalidateQueries({ queryKey: ['platform-invoices'] });
+        }
+      }
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to record platform payment');
     },
   });
 
@@ -298,6 +329,7 @@ export function PlatformAdminPage() {
           <div className="flex items-center gap-2 text-xs">
             <input
               type="date"
+              aria-label="Period start"
               value={periodFrom}
               onChange={(e) => setPeriodFrom(e.target.value)}
               className="rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5"
@@ -305,6 +337,7 @@ export function PlatformAdminPage() {
             <span className="text-[#6B7280]">to</span>
             <input
               type="date"
+              aria-label="Period end"
               value={periodTo}
               onChange={(e) => setPeriodTo(e.target.value)}
               className="rounded-xl border border-[#E5E7EB] bg-white px-2.5 py-1.5"
@@ -326,7 +359,10 @@ export function PlatformAdminPage() {
             <h2 className="text-base font-bold text-[#111827]">Onboard New Service Provider</h2>
             <button
               type="button"
-              onClick={() => setShowNewTenant(false)}
+              onClick={() => {
+                setShowNewTenant(false);
+                setNewTenant(INITIAL_NEW_TENANT);
+              }}
               className="text-xs font-semibold text-[#6B7280]"
             >
               Cancel
@@ -702,7 +738,7 @@ export function PlatformAdminPage() {
                     <td className="px-5 py-4 font-semibold">{inv.invoiceNumber}</td>
                     <td className="px-5 py-4">{inv.tenant.name}</td>
                     <td className="px-5 py-4 text-xs text-[#6B7280]">
-                      {inv.periodStart.slice(0, 10)} → {inv.periodEnd.slice(0, 10)}
+                      {inv.periodStart.slice(0, 10)} → {inv.periodEnd.slice(0, 10)} (excl.)
                     </td>
                     <td className="px-5 py-4">
                       <div className="font-bold">
@@ -731,8 +767,20 @@ export function PlatformAdminPage() {
                       {(inv.status === 'ISSUED' || inv.status === 'PARTIALLY_PAID') && (
                         <button
                           type="button"
-                          onClick={() => payInvoiceMut.mutate(inv)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#E7F8EE] px-2.5 py-1 text-xs font-semibold text-[#15803D]"
+                          disabled={payInvoiceMut.isPending}
+                          onClick={() => {
+                            const existing = pendingPayByInvoice[inv.id];
+                            const attempt = existing ?? {
+                              key: crypto.randomUUID(),
+                              method: window.prompt('Payment method (e.g. BANK_TRANSFER, UPI):', 'BANK_TRANSFER')?.trim() || 'BANK_TRANSFER',
+                              paidAt: new Date().toISOString(),
+                            };
+                            if (!existing) {
+                              setPendingPayByInvoice((prev) => ({ ...prev, [inv.id]: attempt }));
+                            }
+                            payInvoiceMut.mutate({ inv, ...attempt });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#E7F8EE] px-2.5 py-1 text-xs font-semibold text-[#15803D] disabled:opacity-60"
                         >
                           <IndianRupee className="h-3 w-3" />
                           <span>Mark Paid</span>

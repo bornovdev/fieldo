@@ -54,7 +54,13 @@ describe('Phase 1B Customers, Catalogue, Enquiries & Tenant Isolation', () => {
     });
     tempTenantId = tenantB.id;
 
-    // Seeded customer in Tenant A has +919847011223; Tenant B can create the exact same phone independently
+    // Verify Tenant A already has a customer with +919847011223 before Tenant B creates the same phone
+    const custInA = await withTenantDb(tenantA.id, (tx) =>
+      tx.customer.findMany({ where: { phoneE164: '+919847011223' } }),
+    );
+    expect(custInA.length).toBeGreaterThanOrEqual(1);
+
+    // Tenant B can create the exact same phone independently
     const custB = await withTenantDb(tenantB.id, (tx) =>
       tx.customer.create({
         data: {
@@ -120,84 +126,101 @@ describe('Phase 1B Customers, Catalogue, Enquiries & Tenant Isolation', () => {
   });
 
   it('publishes service price versions and validates enquiry transitions', async () => {
-    const catRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/service-categories',
-      headers: { authorization: `Bearer ${ownerToken}` },
-      payload: { name: `Phase1B Cat ${Date.now()}` },
-    });
-    expect(catRes.statusCode).toBe(201);
-    const categoryId = catRes.json().data.id as string;
+    let categoryId: string | null = null;
+    let serviceId: string | null = null;
+    let customerId: string | null = null;
+    let enquiryId: string | null = null;
 
-    const svcCreate = await app.inject({
-      method: 'POST',
-      url: '/api/v1/services',
-      headers: { authorization: `Bearer ${ownerToken}` },
-      payload: {
-        categoryId,
-        name: `Phase1B Service ${Date.now()}`,
-        measurementType: 'AREA',
-        inputUnit: 'ft',
-        billingUnit: 'sq_ft',
-        defaultRate: '20.00',
-        taxRatePercent: '18.00',
-      },
-    });
-    expect(svcCreate.statusCode).toBe(201);
-    const serviceId = svcCreate.json().data.id as string;
-    expect(svcCreate.json().data.currentPriceVersion).toBe(1);
+    try {
+      const catRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/service-categories',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { name: `Phase1B Cat ${Date.now()}` },
+      });
+      expect(catRes.statusCode).toBe(201);
+      categoryId = catRes.json().data.id as string;
 
-    const svcPatch = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/services/${serviceId}`,
-      headers: { authorization: `Bearer ${ownerToken}` },
-      payload: { defaultRate: '25.00', rateChangeReason: 'Annual revision' },
-    });
-    expect(svcPatch.statusCode).toBe(200);
-    expect(svcPatch.json().data.currentPriceVersion).toBe(2);
+      const svcCreate = await app.inject({
+        method: 'POST',
+        url: '/api/v1/services',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: {
+          categoryId,
+          name: `Phase1B Service ${Date.now()}`,
+          measurementType: 'AREA',
+          inputUnit: 'ft',
+          billingUnit: 'sq_ft',
+          defaultRate: '20.00',
+          taxRatePercent: '18.00',
+        },
+      });
+      expect(svcCreate.statusCode).toBe(201);
+      serviceId = svcCreate.json().data.id as string;
+      expect(svcCreate.json().data.currentPriceVersion).toBe(1);
 
-    const enqCreate = await app.inject({
-      method: 'POST',
-      url: '/api/v1/enquiries',
-      headers: { authorization: `Bearer ${ownerToken}` },
-      payload: {
-        customerPhone: `+9199${String(Date.now()).slice(-8)}`,
-        customerName: 'Phase1B Transition Customer',
-        source: 'MANUAL',
-        requestedServiceSummary: 'Kitchen deep clean',
-      },
-    });
-    expect(enqCreate.statusCode).toBe(201);
-    const enquiryId = enqCreate.json().data.id as string;
-    const customerId = enqCreate.json().data.customerId as string;
+      const svcPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/services/${serviceId}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { defaultRate: '25.00', rateChangeReason: 'Annual revision' },
+      });
+      expect(svcPatch.statusCode).toBe(200);
+      expect(svcPatch.json().data.currentPriceVersion).toBe(2);
 
-    const allowedRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/enquiries/${enquiryId}/request-inspection`,
-      headers: { authorization: `Bearer ${ownerToken}` },
-    });
-    expect(allowedRes.statusCode).toBe(200);
-    expect(allowedRes.json().data.status).toBe('INSPECTION_REQUIRED');
+      const custCreate = await app.inject({
+        method: 'POST',
+        url: '/api/v1/customers',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: {
+          fullName: 'Phase1B Transition Customer',
+          phone: `+9199${String(Date.now()).slice(-8)}`,
+        },
+      });
+      expect(custCreate.statusCode).toBe(201);
+      customerId = custCreate.json().data.id as string;
 
-    const closeRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/enquiries/${enquiryId}/close-lost`,
-      headers: { authorization: `Bearer ${ownerToken}` },
-      payload: { reason: 'Budget mismatch' },
-    });
-    expect(closeRes.statusCode).toBe(200);
+      const enqCreate = await app.inject({
+        method: 'POST',
+        url: '/api/v1/enquiries',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: {
+          customerId,
+          source: 'MANUAL',
+          requestedServiceSummary: 'Kitchen deep clean',
+        },
+      });
+      expect(enqCreate.statusCode).toBe(201);
+      enquiryId = enqCreate.json().data.id as string;
 
-    const rejectedRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/enquiries/${enquiryId}/request-info`,
-      headers: { authorization: `Bearer ${ownerToken}` },
-      payload: { messageBody: 'Should be rejected' },
-    });
-    expect(rejectedRes.statusCode).toBe(409);
+      const allowedRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/enquiries/${enquiryId}/request-inspection`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+      });
+      expect(allowedRes.statusCode).toBe(200);
+      expect(allowedRes.json().data.status).toBe('INSPECTION_REQUIRED');
 
-    await prisma.enquiry.delete({ where: { id: enquiryId } }).catch(() => undefined);
-    await prisma.customer.delete({ where: { id: customerId } }).catch(() => undefined);
-    await prisma.service.delete({ where: { id: serviceId } }).catch(() => undefined);
-    await prisma.serviceCategory.delete({ where: { id: categoryId } }).catch(() => undefined);
+      const closeRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/enquiries/${enquiryId}/close-lost`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { reason: 'Budget mismatch' },
+      });
+      expect(closeRes.statusCode).toBe(200);
+
+      const rejectedRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/enquiries/${enquiryId}/request-info`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { messageBody: 'Should be rejected' },
+      });
+      expect(rejectedRes.statusCode).toBe(409);
+    } finally {
+      if (enquiryId) await prisma.enquiry.delete({ where: { id: enquiryId } }).catch(() => undefined);
+      if (customerId) await prisma.customer.delete({ where: { id: customerId } }).catch(() => undefined);
+      if (serviceId) await prisma.service.delete({ where: { id: serviceId } }).catch(() => undefined);
+      if (categoryId) await prisma.serviceCategory.delete({ where: { id: categoryId } }).catch(() => undefined);
+    }
   });
 });

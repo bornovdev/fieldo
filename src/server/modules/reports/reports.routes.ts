@@ -124,6 +124,7 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
 
       const now = new Date();
       const isSupervisor = principal.tenantRoleCode === 'SUPERVISOR';
+      const canReadAllAppointments = hasPermission(principal, 'appointments.read_all');
       const canSeeFinance = hasPermission(principal, 'invoices.read_all') || hasPermission(principal, 'reports.read');
 
       const data = await withTenantDb(principal.tenantId, async (tx) => {
@@ -212,13 +213,15 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
           tx.enquiry.count({
             where: { tenantId: principal.tenantId!, status: { in: ['NEW', 'IN_PROGRESS', 'AWAITING_CUSTOMER'] } },
           }),
-          tx.appointment.count({
-            where: {
-              tenantId: principal.tenantId!,
-              status: { in: ['CONFIRMED', 'COMPLETED'] },
-              scheduledStart: { gte: dayStart, lt: dayEnd },
-            },
-          }),
+          canReadAllAppointments
+            ? tx.appointment.count({
+                where: {
+                  tenantId: principal.tenantId!,
+                  status: { in: ['CONFIRMED', 'COMPLETED'] },
+                  scheduledStart: { gte: dayStart, lt: dayEnd },
+                },
+              })
+            : Promise.resolve(0),
           tx.quotation.count({
             where: { tenantId: principal.tenantId!, status: { in: ['DRAFT', 'PENDING_APPROVAL', 'SENT'] } },
           }),
@@ -235,15 +238,17 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
                 _sum: { totalAmount: true, paidAmount: true },
               })
             : Promise.resolve(null),
-          tx.appointment.findMany({
-            where: {
-              tenantId: principal.tenantId!,
-              status: { in: ['CONFIRMED', 'REQUESTED'] },
-              scheduledStart: { gte: dayStart, lt: dayEnd },
-            },
-            orderBy: { scheduledStart: 'asc' },
-            take: 5,
-          }),
+          canReadAllAppointments
+            ? tx.appointment.findMany({
+                where: {
+                  tenantId: principal.tenantId!,
+                  status: { in: ['CONFIRMED', 'REQUESTED'] },
+                  scheduledStart: { gte: dayStart, lt: dayEnd },
+                },
+                orderBy: { scheduledStart: 'asc' },
+                take: 5,
+              })
+            : Promise.resolve([]),
         ]);
 
         const pendingBalance = pendingInvoices

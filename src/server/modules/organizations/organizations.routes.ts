@@ -158,7 +158,7 @@ export async function registerOrganizationRoutes(app: FastifyInstance): Promise<
 
       const invoices = await withTenantDb(principal.tenantId, (tx) =>
         tx.platformTenantInvoice.findMany({
-          where: { tenantId: principal.tenantId!, status: { not: 'DRAFT' } },
+          where: { tenantId: principal.tenantId!, status: { not: 'DRAFT' }, issuedAt: { not: null } },
           orderBy: { periodEnd: 'desc' },
           include: { payments: true },
         }),

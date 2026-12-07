@@ -80,16 +80,7 @@ export async function registerMediaRoutes(app: FastifyInstance): Promise<void> {
         throw new ValidationError('Unsupported media mimeType');
       }
 
-      const objectKey = storage.buildTenantObjectKey({
-        tenantId: principal.tenantId,
-        entityType: request.body.entityType,
-        entityId: request.body.entityId,
-        extension: request.body.extension,
-      });
-
-      const presign = await storage.createUploadUrl(objectKey, request.body.mimeType);
-
-      const asset = await withTenantDb(principal.tenantId, async (tx) => {
+      const { objectKey, presign, asset } = await withTenantDb(principal.tenantId, async (tx) => {
         await assertMediaParentAccess(tx, principal, request.body.entityType, request.body.entityId);
         if (request.body.roomId) {
           if (request.body.entityType !== 'INSPECTION') {
@@ -105,20 +96,29 @@ export async function registerMediaRoutes(app: FastifyInstance): Promise<void> {
           });
           if (!rm) throw new NotFoundError('Room not found in this inspection');
         }
-        return tx.mediaAsset.create({
+        const key = storage.buildTenantObjectKey({
+          tenantId: principal.tenantId!,
+          entityType: request.body.entityType,
+          entityId: request.body.entityId,
+          extension: request.body.extension,
+        });
+        const upload = await storage.createUploadUrl(key, request.body.mimeType);
+        const created = await tx.mediaAsset.create({
           data: {
             tenantId: principal.tenantId!,
             entityType: request.body.entityType,
             entityId: request.body.entityId,
             roomId: request.body.roomId ?? null,
-            objectKey,
+            objectKey: key,
             mimeType: request.body.mimeType,
             caption: request.body.caption ?? null,
             clientRefId: request.body.clientRefId ?? null,
             capturedByUserId: principal.userId,
           },
         });
+        return { objectKey: key, presign: upload, asset: created };
       });
+      void objectKey;
 
       return reply.status(201).send({
         data: { mediaAsset: asset, upload: presign },

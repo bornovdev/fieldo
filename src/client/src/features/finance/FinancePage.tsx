@@ -36,10 +36,10 @@ const TONE: Record<string, 'orange' | 'green' | 'blue' | 'slate' | 'red'> = {
 };
 
 export function FinancePage() {
-  const { hasPermission } = useAuth();
+  const { activeTenant, hasPermission } = useAuth();
   const canIssue = hasPermission('invoices.issue');
   const canVoid = hasPermission('invoices.void');
-  const canRecordPay = hasPermission('payments.record');
+  const canRecordPay = hasPermission('payments.record') || activeTenant?.roleCode === 'SUPERVISOR';
   const qc = useQueryClient();
 
   const [payingInvoice, setPayingInvoice] = useState<InvoiceRow | null>(null);
@@ -47,11 +47,15 @@ export function FinancePage() {
   const [payMethod, setPayMethod] = useState<'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CARD'>('UPI');
   const [payRef, setPayRef] = useState('');
   const [payIdempotencyKey, setPayIdempotencyKey] = useState('');
+  const [payAttemptId, setPayAttemptId] = useState(0);
+  const [pendingAttempts, setPendingAttempts] = useState<
+    Record<string, { amount: string; method: 'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CARD'; reference: string; key: string }>
+  >({});
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const invoicesQuery = useQuery({
-    queryKey: ['invoices'],
+    queryKey: ['invoices', activeTenant?.id],
     queryFn: () => apiRequest<InvoiceRow[]>('/invoices'),
   });
 
@@ -81,25 +85,70 @@ export function FinancePage() {
   });
 
   const payMut = useMutation({
-    mutationFn: () =>
-      apiRequest(`/invoices/${payingInvoice!.id}/payments`, {
-        method: 'POST',
-        idempotencyKey: payIdempotencyKey || undefined,
-        body: { amount: payAmount, method: payMethod, reference: payRef || undefined },
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['invoices'] });
-      setPayingInvoice(null);
-      setPayAmount('');
-      setPayRef('');
-      setPayIdempotencyKey('');
-      setNotice('Payment recorded and receipt issued.');
+    mutationFn: (vars: {
+      invoiceId: string;
+      attemptId: number;
+      amount: string;
+      method: 'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CARD';
+      reference: string;
+      idempotencyKey: string;
+    }) =>
+      apiRequest<{ payment: { status: string }; replayed?: boolean }>(
+        `/invoices/${vars.invoiceId}/payments`,
+        {
+          method: 'POST',
+          idempotencyKey: vars.idempotencyKey,
+          body: { amount: vars.amount, method: vars.method, reference: vars.reference || undefined },
+        },
+      ),
+    onMutate: (vars) => {
+      setPendingAttempts((prev) => ({
+        ...prev,
+        [vars.invoiceId]: {
+          amount: vars.amount,
+          method: vars.method,
+          reference: vars.reference,
+          key: vars.idempotencyKey,
+        },
+      }));
+    },
+    onSuccess: (res, vars) => {
+      void qc.invalidateQueries({ queryKey: ['invoices', activeTenant?.id] });
+      setPendingAttempts((prev) => {
+        const next = { ...prev };
+        delete next[vars.invoiceId];
+        return next;
+      });
+      setPayingInvoice((cur) => {
+        if (cur?.id === vars.invoiceId && payAttemptId === vars.attemptId) {
+          setPayAmount('');
+          setPayRef('');
+          setPayIdempotencyKey('');
+          return null;
+        }
+        return cur;
+      });
+      if (res.replayed) {
+        setNotice(
+          res.payment?.status === 'REVERSED'
+            ? 'Idempotent replay: original payment was previously reversed.'
+            : 'Idempotent replay: existing recorded payment returned.',
+        );
+      } else {
+        setNotice('Payment recorded and receipt issued.');
+      }
       setErrorMsg(null);
     },
-    onError: (err) => {
-      // Preserve idempotency key on unknown-outcome (network/5xx) failures; rotate on 4xx client rejections
+    onError: (err, vars) => {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-        setPayIdempotencyKey(crypto.randomUUID());
+        setPendingAttempts((prev) => {
+          const next = { ...prev };
+          delete next[vars.invoiceId];
+          return next;
+        });
+        if (payingInvoice?.id === vars.invoiceId && payAttemptId === vars.attemptId) {
+          setPayIdempotencyKey(crypto.randomUUID());
+        }
       }
       setErrorMsg(err instanceof ApiError ? err.message : 'Payment error');
     },
@@ -159,7 +208,17 @@ export function FinancePage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            payMut.mutate();
+            if (!payingInvoice) return;
+            const nextAttempt = payAttemptId + 1;
+            setPayAttemptId(nextAttempt);
+            payMut.mutate({
+              invoiceId: payingInvoice.id,
+              attemptId: nextAttempt,
+              amount: payAmount,
+              method: payMethod,
+              reference: payRef,
+              idempotencyKey: payIdempotencyKey || crypto.randomUUID(),
+            });
           }}
           className="snap-card border-2 border-[#DEC6B1] p-5 space-y-4"
         >
@@ -255,10 +314,19 @@ export function FinancePage() {
                     <button
                       type="button"
                       onClick={() => {
+                        const saved = pendingAttempts[inv.id];
                         setPayingInvoice(inv);
-                        setPayAmount(outstanding);
-                        setPayRef('');
-                        setPayIdempotencyKey(crypto.randomUUID());
+                        setPayAttemptId((n) => n + 1);
+                        if (saved) {
+                          setPayAmount(saved.amount);
+                          setPayMethod(saved.method);
+                          setPayRef(saved.reference);
+                          setPayIdempotencyKey(saved.key);
+                        } else {
+                          setPayAmount(outstanding);
+                          setPayRef('');
+                          setPayIdempotencyKey(crypto.randomUUID());
+                        }
                       }}
                       className="inline-flex items-center gap-1 rounded-xl bg-[#16A34A] px-3.5 py-1.5 text-xs font-semibold text-white"
                     >

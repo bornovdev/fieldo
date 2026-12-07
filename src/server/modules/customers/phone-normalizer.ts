@@ -40,9 +40,5 @@ export function normalizePhoneE164(raw: string, defaultCountryCode = 'IN'): stri
     return assertValidUsIfApplicable(`+1${digitsOnly}`);
   }
 
-  if (/^[1-9]\d{7,14}$/.test(digitsOnly)) {
-    return assertValidUsIfApplicable(`+${digitsOnly}`);
-  }
-
-  throw new ValidationError('Phone number must be valid E.164 or 10-digit local number');
+  throw new ValidationError('Phone number must be valid E.164 (with + or 00 prefix) or 10-digit local number');
 }

@@ -33,6 +33,15 @@ export async function lockSupervisorSchedule(
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${canonicalId}))`;
 }
 
+export async function tryLockSupervisorSchedule(
+  tx: Prisma.TransactionClient,
+  supervisorTenantUserId: string,
+): Promise<boolean> {
+  const canonicalId = supervisorTenantUserId.trim().toLowerCase();
+  const rows = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${canonicalId})) AS locked`;
+  return Boolean(rows[0]?.locked);
+}
+
 /**
  * Checks whether a supervisor has overlapping non-cancelled appointments (including buffer)
  * or approved unavailability blocks in [start, end].
@@ -50,37 +59,55 @@ export async function findSupervisorConflicts(params: {
   const bufferedStart = new Date(start.getTime() - bufferMinutes * 60_000);
   const bufferedEnd = new Date(end.getTime() + bufferMinutes * 60_000);
 
-  const overlappingAppointments = await tx.appointment.findMany({
-    where: {
-      tenantId,
-      assignedSupervisorId: supervisorTenantUserId,
-      status: { notIn: ['CANCELLED', 'NO_SHOW'] },
-      ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
-      scheduledStart: { lt: bufferedEnd },
-      scheduledEnd: { gt: bufferedStart },
-    },
-    select: {
-      id: true,
-      appointmentNumber: true,
-      scheduledStart: true,
-      scheduledEnd: true,
-      status: true,
-    },
-  });
-
-  const unavailability = await tx.staffUnavailability.findMany({
-    where: {
-      tenantId,
-      tenantUserId: supervisorTenantUserId,
-      startsAt: { lt: end },
-      endsAt: { gt: start },
-    },
-    select: { id: true, startsAt: true, endsAt: true, reason: true },
-  });
+  const [overlappingAppointments, overlappingJobs, unavailability] = await Promise.all([
+    tx.appointment.findMany({
+      where: {
+        tenantId,
+        assignedSupervisorId: supervisorTenantUserId,
+        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+        scheduledStart: { lt: bufferedEnd },
+        scheduledEnd: { gt: bufferedStart },
+      },
+      select: {
+        id: true,
+        appointmentNumber: true,
+        scheduledStart: true,
+        scheduledEnd: true,
+        status: true,
+      },
+    }),
+    tx.serviceJob.findMany({
+      where: {
+        tenantId,
+        assignedSupervisorId: supervisorTenantUserId,
+        status: { notIn: ['CANCELLED', 'COMPLETED'] },
+        scheduledStart: { lt: bufferedEnd },
+        scheduledEnd: { gt: bufferedStart },
+      },
+      select: {
+        id: true,
+        jobNumber: true,
+        scheduledStart: true,
+        scheduledEnd: true,
+        status: true,
+      },
+    }),
+    tx.staffUnavailability.findMany({
+      where: {
+        tenantId,
+        tenantUserId: supervisorTenantUserId,
+        startsAt: { lt: end },
+        endsAt: { gt: start },
+      },
+      select: { id: true, startsAt: true, endsAt: true, reason: true },
+    }),
+  ]);
 
   return {
-    hasConflict: overlappingAppointments.length > 0 || unavailability.length > 0,
+    hasConflict: overlappingAppointments.length > 0 || overlappingJobs.length > 0 || unavailability.length > 0,
     overlappingAppointments,
+    overlappingJobs,
     unavailability,
   };
 }
@@ -199,8 +226,19 @@ export async function assertOrOverrideSupervisorAvailability(params: {
   allowConflictOverride?: boolean;
   overrideReason?: string;
   excludeAppointmentId?: string;
+  tryLockOnly?: boolean;
 }): Promise<{ overridden: boolean }> {
-  await lockSupervisorSchedule(params.tx, params.supervisorTenantUserId);
+  if (params.tryLockOnly) {
+    const locked = await tryLockSupervisorSchedule(params.tx, params.supervisorTenantUserId);
+    if (!locked) {
+      throw new ConflictError(
+        'Supervisor schedule is concurrently being booked',
+        'SUPERVISOR_SCHEDULE_CONFLICT',
+      );
+    }
+  } else {
+    await lockSupervisorSchedule(params.tx, params.supervisorTenantUserId);
+  }
   const conflicts = await findSupervisorConflicts(params);
 
   if (conflicts.hasConflict) {

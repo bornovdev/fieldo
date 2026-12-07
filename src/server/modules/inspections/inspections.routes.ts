@@ -10,9 +10,10 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import { calculateMeasurementRecord } from '../measurements/measurement.calculator.js';
 
+const MAX_DECIMAL_12_4 = new Decimal('99999999.9999');
 const MAX_DECIMAL_14_4 = new Decimal('9999999999.9999');
 
-function assertDecimal14_4(value: number | string | undefined, fieldName: string): void {
+function assertDecimalBound(value: number | string | undefined, fieldName: string, max: Decimal, label: string): void {
   if (value === undefined) return;
   let d: Decimal;
   try {
@@ -20,8 +21,18 @@ function assertDecimal14_4(value: number | string | undefined, fieldName: string
   } catch {
     throw new ValidationError(`Invalid numeric value for ${fieldName}`);
   }
-  if (!d.isFinite() || d.abs().gt(MAX_DECIMAL_14_4)) {
-    throw new ValidationError(`${fieldName} must be a finite number within DECIMAL(14,4) bounds`);
+  const rounded = d.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  if (!d.isFinite() || d.abs().gt(max) || rounded.abs().gt(max)) {
+    throw new ValidationError(`${fieldName} must be a finite number within ${label} bounds`);
+  }
+}
+
+function normDim(v: number | string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  try {
+    return new Decimal(v).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toString();
+  } catch {
+    throw new ValidationError('Invalid numeric dimension');
   }
 }
 
@@ -39,13 +50,13 @@ function validateMeasurementPayloadBounds(
   if (input.measurementType !== 'VOLUME' && input.height !== undefined) {
     throw new ValidationError(`height is only allowed for VOLUME measurements`);
   }
-  assertDecimal14_4(input.length, 'length');
-  assertDecimal14_4(input.breadth, 'breadth');
-  assertDecimal14_4(input.height, 'height');
-  assertDecimal14_4(input.count, 'count');
-  assertDecimal14_4(input.directValue, 'directValue');
-  assertDecimal14_4(computed.calculatedQuantity, 'calculatedQuantity');
-  assertDecimal14_4(computed.canonicalQuantity, 'canonicalQuantity');
+  assertDecimalBound(input.length, 'length', MAX_DECIMAL_12_4, 'DECIMAL(12,4)');
+  assertDecimalBound(input.breadth, 'breadth', MAX_DECIMAL_12_4, 'DECIMAL(12,4)');
+  assertDecimalBound(input.height, 'height', MAX_DECIMAL_12_4, 'DECIMAL(12,4)');
+  assertDecimalBound(input.count, 'count', MAX_DECIMAL_12_4, 'DECIMAL(12,4)');
+  assertDecimalBound(input.directValue, 'directValue', MAX_DECIMAL_12_4, 'DECIMAL(12,4)');
+  assertDecimalBound(computed.calculatedQuantity, 'calculatedQuantity', MAX_DECIMAL_14_4, 'DECIMAL(14,4)');
+  assertDecimalBound(computed.canonicalQuantity, 'canonicalQuantity', MAX_DECIMAL_14_4, 'DECIMAL(14,4)');
 }
 
 const measurementPayloadSchema = z.object({
@@ -72,7 +83,7 @@ async function assertInspectionAccess(
   forUpdate = false,
 ) {
   if (forUpdate) {
-    await tx.$executeRaw`SELECT 1 FROM inspections WHERE id = ${inspectionId}::uuid FOR UPDATE`;
+    await tx.$executeRaw`SELECT 1 FROM inspections WHERE id = ${inspectionId}::uuid AND tenant_id = ${tenantId}::uuid FOR UPDATE`;
   }
   const inspection = await tx.inspection.findFirst({
     where: { id: inspectionId, tenantId },
@@ -205,7 +216,21 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           }
         }
 
-        if (appt.inspection) return appt.inspection;
+        if (appt.inspection) {
+          if (!appt.inspection.propertyType) {
+            const site = await tx.customerSite.findFirst({
+              where: { id: appt.siteId, tenantId: principal.tenantId! },
+              select: { propertyType: true },
+            });
+            if (site?.propertyType) {
+              return tx.inspection.update({
+                where: { id: appt.inspection.id },
+                data: { propertyType: site.propertyType },
+              });
+            }
+          }
+          return appt.inspection;
+        }
 
         const site = await tx.customerSite.findFirst({
           where: { id: appt.siteId, tenantId: principal.tenantId! },
@@ -473,16 +498,32 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       const canCapture = hasPermission(principal, 'inspections.capture_assigned');
       if (!canReadAll && !canCapture) throw new ForbiddenError('Insufficient inspection permission');
 
+      const normLength = normDim(request.body.length);
+      const normBreadth = normDim(request.body.breadth);
+      const normHeight = normDim(request.body.height);
+      const normCount = normDim(request.body.count);
+      const normDirect = normDim(request.body.directValue);
+
       const computed = calculateMeasurementRecord({
         measurementType: request.body.measurementType,
         inputUnit: request.body.inputUnit,
-        length: request.body.length,
-        breadth: request.body.breadth,
-        height: request.body.height,
-        count: request.body.count,
-        directValue: request.body.directValue,
+        length: normLength,
+        breadth: normBreadth,
+        height: normHeight,
+        count: normCount,
+        directValue: normDirect,
       });
-      validateMeasurementPayloadBounds(request.body, computed);
+      validateMeasurementPayloadBounds(
+        {
+          measurementType: request.body.measurementType,
+          length: normLength,
+          breadth: normBreadth,
+          height: normHeight,
+          count: normCount,
+          directValue: normDirect,
+        },
+        computed,
+      );
 
       const saved = await withTenantDb(principal.tenantId, async (tx) => {
         const insp = await assertInspectionAccess(
@@ -511,11 +552,11 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           clientRefId: request.body.clientRefId ?? null,
           label: request.body.label ?? null,
           measurementType: request.body.measurementType,
-          inputLength: request.body.length !== undefined ? String(request.body.length) : null,
-          inputBreadth: request.body.breadth !== undefined ? String(request.body.breadth) : null,
-          inputHeight: request.body.height !== undefined ? String(request.body.height) : null,
-          inputCount: request.body.count !== undefined ? String(request.body.count) : null,
-          inputDirectValue: request.body.directValue !== undefined ? String(request.body.directValue) : null,
+          inputLength: normLength ?? null,
+          inputBreadth: normBreadth ?? null,
+          inputHeight: normHeight ?? null,
+          inputCount: normCount ?? null,
+          inputDirectValue: normDirect ?? null,
           inputUnit: request.body.inputUnit,
           calculatedQuantity: computed.calculatedQuantity,
           calculatedUnit: computed.calculatedUnit,
@@ -696,6 +737,15 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       const canCapture = hasPermission(principal, 'inspections.capture_assigned');
       if (!canReadAll && !canCapture) throw new ForbiddenError('Insufficient inspection permission');
 
+      const roomClientRefs = request.body.rooms.map((rm) => rm.clientRefId);
+      if (new Set(roomClientRefs).size !== roomClientRefs.length) {
+        throw new ValidationError('Duplicate room clientRefId in sync batch');
+      }
+      const measClientRefs = request.body.measurements.map((m) => m.clientRefId);
+      if (new Set(measClientRefs).size !== measClientRefs.length) {
+        throw new ValidationError('Duplicate measurement clientRefId in sync batch');
+      }
+
       const synced = await withTenantDb(principal.tenantId, async (tx) => {
         const insp = await assertInspectionAccess(
           tx,
@@ -705,15 +755,17 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           request.params.inspectionId,
           true,
         );
-        if (insp.status === 'APPROVED' || insp.status === 'SUBMITTED') {
-          throw new ConflictError(
-            `Offline sync conflict: inspection is already ${insp.status}`,
-            'OFFLINE_SYNC_CONFLICT',
-          );
-        }
-        if (request.body.expectedVersion !== undefined && request.body.expectedVersion !== insp.version) {
-          const hasBatchItems = request.body.rooms.length > 0 || request.body.measurements.length > 0;
-          if (hasBatchItems && insp.version > request.body.expectedVersion) {
+        const hasBatchItems = request.body.rooms.length > 0 || request.body.measurements.length > 0;
+        const isClosed = insp.status === 'APPROVED' || insp.status === 'SUBMITTED';
+        const needsReplayCheck =
+          hasBatchItems &&
+          (isClosed ||
+            (request.body.expectedVersion !== undefined && request.body.expectedVersion !== insp.version));
+
+        if (needsReplayCheck) {
+          const canCheckReplay =
+            request.body.expectedVersion === undefined || insp.version > request.body.expectedVersion;
+          if (canCheckReplay) {
             const submittedRoomRefs = new Set(request.body.rooms.map((rm) => rm.clientRefId));
             const extraRoomRefs = [
               ...new Set(
@@ -759,6 +811,8 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
                       inputHeight: true,
                       inputCount: true,
                       inputDirectValue: true,
+                      calculatedQuantity: true,
+                      calculatedUnit: true,
                       notes: true,
                     },
                   })
@@ -803,6 +857,15 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
                   if (!resolved) return false;
                   expectedRoomId = resolved;
                 }
+                const computed = calculateMeasurementRecord({
+                  measurementType: m.measurementType,
+                  inputUnit: m.inputUnit,
+                  length: normDim(m.length),
+                  breadth: normDim(m.breadth),
+                  height: normDim(m.height),
+                  count: normDim(m.count),
+                  directValue: normDim(m.directValue),
+                });
                 return (
                   saved.roomId === expectedRoomId &&
                   (saved.label ?? null) === (m.label ?? null) &&
@@ -813,6 +876,8 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
                   sameDecimal(saved.inputHeight, m.height) &&
                   sameDecimal(saved.inputCount, m.count) &&
                   sameDecimal(saved.inputDirectValue, m.directValue) &&
+                  new Decimal(saved.calculatedQuantity.toString()).equals(new Decimal(computed.calculatedQuantity)) &&
+                  saved.calculatedUnit === computed.calculatedUnit &&
                   (saved.notes ?? null) === (m.notes ?? null)
                 );
               });
@@ -827,8 +892,20 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
               });
             }
           }
+          if (isClosed) {
+            throw new ConflictError(
+              `Offline sync conflict: inspection is already ${insp.status}`,
+              'OFFLINE_SYNC_CONFLICT',
+            );
+          }
           throw new ConflictError(
             `Offline sync version conflict: expected ${request.body.expectedVersion}, current ${insp.version}`,
+            'OFFLINE_SYNC_CONFLICT',
+          );
+        }
+        if (isClosed) {
+          throw new ConflictError(
+            `Offline sync conflict: inspection is already ${insp.status}`,
             'OFFLINE_SYNC_CONFLICT',
           );
         }
@@ -862,16 +939,31 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
         }
 
         for (const m of request.body.measurements) {
+          const mLen = normDim(m.length);
+          const mBr = normDim(m.breadth);
+          const mHt = normDim(m.height);
+          const mCnt = normDim(m.count);
+          const mDir = normDim(m.directValue);
           const computed = calculateMeasurementRecord({
             measurementType: m.measurementType,
             inputUnit: m.inputUnit,
-            length: m.length,
-            breadth: m.breadth,
-            height: m.height,
-            count: m.count,
-            directValue: m.directValue,
+            length: mLen,
+            breadth: mBr,
+            height: mHt,
+            count: mCnt,
+            directValue: mDir,
           });
-          validateMeasurementPayloadBounds(m, computed);
+          validateMeasurementPayloadBounds(
+            {
+              measurementType: m.measurementType,
+              length: mLen,
+              breadth: mBr,
+              height: mHt,
+              count: mCnt,
+              directValue: mDir,
+            },
+            computed,
+          );
           let resolvedRoomId: string | null = null;
           if (m.roomId) {
             const rm = await tx.inspectionRoom.findFirst({
@@ -962,6 +1054,7 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       if (!canReadAll && !canCapture) throw new ForbiddenError('Insufficient inspection permission');
 
       const submitted = await withTenantDb(principal.tenantId, async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM appointments WHERE id = (SELECT appointment_id FROM inspections WHERE id = ${request.params.inspectionId}::uuid AND tenant_id = ${principal.tenantId!}::uuid) AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
         const insp = await assertInspectionAccess(
           tx,
           principal.tenantId!,
@@ -971,6 +1064,16 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           true,
         );
         if (insp.status === 'APPROVED') throw new ConflictError('Inspection already approved');
+        if (insp.status === 'SUBMITTED') return insp;
+
+        const appt = await tx.appointment.findFirst({
+          where: { id: insp.appointmentId, tenantId: principal.tenantId! },
+          select: { id: true, status: true },
+        });
+        if (!appt) throw new NotFoundError('Appointment not found');
+        if (appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') {
+          throw new ConflictError(`Cannot submit inspection for ${appt.status} appointment`);
+        }
 
         const measCount = await tx.measurement.count({ where: { inspectionId: insp.id } });
         if (measCount === 0) {
@@ -982,10 +1085,25 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           data: { status: 'SUBMITTED', submittedAt: new Date(), version: { increment: 1 } },
         });
 
-        await tx.appointment.updateMany({
-          where: { id: insp.appointmentId, tenantId: principal.tenantId!, status: 'CONFIRMED' },
-          data: { status: 'COMPLETED', completedAt: new Date() },
-        });
+        if (appt.status === 'CONFIRMED') {
+          await tx.appointment.update({
+            where: { id: appt.id },
+            data: {
+              status: 'COMPLETED',
+              completedAt: new Date(),
+              version: { increment: 1 },
+              history: {
+                create: {
+                  tenantId: principal.tenantId!,
+                  eventType: 'COMPLETED',
+                  previousStatus: 'CONFIRMED',
+                  newStatus: 'COMPLETED',
+                  changedByUserId: principal.userId,
+                },
+              },
+            },
+          });
+        }
 
         await recordAudit(
           {

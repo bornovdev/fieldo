@@ -160,7 +160,7 @@ export async function registerServiceCatalogueRoutes(app: FastifyInstance): Prom
             .string()
             .regex(/^\d{1,3}(\.\d{1,2})?$/)
             .refine((v) => Number(v) <= 100, 'taxRatePercent cannot exceed 100')
-            .default('18.00'),
+            .optional(),
           estimatedDurationMinutes: z.number().int().positive().max(2147483647).nullable().optional(),
           checklistTemplateId: z.string().uuid().nullable().optional(),
         }),
@@ -200,18 +200,26 @@ export async function registerServiceCatalogueRoutes(app: FastifyInstance): Prom
         });
         if (dup) throw new ConflictError('Service name already exists');
 
+        const settings = await tx.tenantSettings.findUnique({
+          where: { tenantId: principal.tenantId! },
+          select: { defaultTaxRatePercent: true },
+        });
+        const resolvedTaxRate =
+          request.body.taxRatePercent ?? settings?.defaultTaxRatePercent.toString() ?? '18.00';
+
         const service = await tx.service.create({
           data: {
             tenantId: principal.tenantId!,
             ...request.body,
             name: request.body.name.trim(),
+            taxRatePercent: resolvedTaxRate,
             currentPriceVersion: 1,
             priceVersions: {
               create: {
                 tenantId: principal.tenantId!,
                 versionNumber: 1,
                 unitRate: request.body.defaultRate,
-                taxRatePercent: request.body.taxRatePercent,
+                taxRatePercent: resolvedTaxRate,
                 reason: 'Initial rate',
                 createdByUserId: principal.userId,
               },

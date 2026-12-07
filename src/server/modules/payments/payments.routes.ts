@@ -36,6 +36,26 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
           notes: z.string().max(300).optional(),
           paidAt: z.string().datetime().optional(),
         }),
+        response: {
+          200: z.object({
+            data: z.object({
+              payment: z.record(z.unknown()),
+              receipt: z.record(z.unknown()).nullable(),
+              invoice: z.record(z.unknown()),
+              replayed: z.boolean(),
+            }),
+            meta: z.object({ requestId: z.string() }),
+          }),
+          201: z.object({
+            data: z.object({
+              payment: z.record(z.unknown()),
+              receipt: z.record(z.unknown()).nullable(),
+              invoice: z.record(z.unknown()),
+              replayed: z.boolean(),
+            }),
+            meta: z.object({ requestId: z.string() }),
+          }),
+        },
       },
     },
     async (request, reply) => {
@@ -62,7 +82,7 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
       const amt = rawAmt.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
       const idempHeader = request.headers['idempotency-key'];
-      const idempotencyKey = `${principal.tenantId}:${idempHeader.trim()}`;
+      const idempotencyKey = idempHeader.trim();
 
       const result = await withTenantDb(principal.tenantId, async (tx) => {
         if (!hasExplicitPerm) {
@@ -91,7 +111,12 @@ export async function registerPaymentRoutes(app: FastifyInstance): Promise<void>
 
         if (idempotencyKey) {
           const existingPay = await tx.payment.findUnique({
-            where: { idempotencyKey },
+            where: {
+              tenantId_idempotencyKey: {
+                tenantId: principal.tenantId!,
+                idempotencyKey,
+              },
+            },
             include: { receipt: true },
           });
           if (existingPay) {

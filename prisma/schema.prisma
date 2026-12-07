@@ -1332,13 +1332,14 @@ model Payment {
   recordedByUserId String        @map("recorded_by_user_id") @db.Uuid
   reversedAt       DateTime?     @map("reversed_at")
   reversalReason   String?       @map("reversal_reason")
-  idempotencyKey   String?       @unique @map("idempotency_key")
+  idempotencyKey   String?       @map("idempotency_key")
   createdAt        DateTime      @default(now()) @map("created_at")
 
   tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   receipt Receipt?
 
+  @@unique([tenantId, idempotencyKey])
   @@index([tenantId, invoiceId])
   @@map("payments")
 }

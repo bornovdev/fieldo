@@ -110,6 +110,8 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         querystring: z.object({
           from: z.string().datetime().optional(),
           to: z.string().datetime().optional(),
+          limit: z.coerce.number().int().min(1).max(200).default(100),
+          cursor: z.string().uuid().optional(),
           status: z
             .enum([
               'REQUESTED',
@@ -144,6 +146,8 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
           supervisorFilter = selfMembership.id;
         }
 
+        const defaultFrom = new Date(Date.now() - 7 * 24 * 3600_000);
+        const defaultTo = new Date(Date.now() + 90 * 24 * 3600_000);
         const list = await tx.appointment.findMany({
           where: {
             tenantId: principal.tenantId!,
@@ -156,12 +160,16 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
                     ...(request.query.to ? { lte: new Date(request.query.to) } : {}),
                   },
                 }
-              : {}),
+              : {
+                  scheduledStart: { gte: defaultFrom, lte: defaultTo },
+                }),
           },
           include: {
             inspection: { select: { id: true, status: true } },
           },
-          orderBy: { scheduledStart: 'asc' },
+          orderBy: [{ scheduledStart: 'asc' }, { id: 'asc' }],
+          take: request.query.limit,
+          ...(request.query.cursor ? { cursor: { id: request.query.cursor }, skip: 1 } : {}),
         });
 
         // Enrich with customer, site & supervisor names within same tenant transaction
@@ -296,6 +304,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
                 start,
                 end,
                 bufferMinutes,
+                tryLockOnly: true,
               });
               supervisorId = candidate.tenantUserId;
               break;
@@ -403,7 +412,12 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         await assertEligibleSupervisor(tx, principal.tenantId!, supervisorId);
 
         if (existing.inspection && supervisorId !== existing.assignedSupervisorId) {
-          if (existing.inspection.status === 'APPROVED') {
+          await tx.$executeRaw`SELECT 1 FROM inspections WHERE id = ${existing.inspection.id}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
+          const lockedInsp = await tx.inspection.findUnique({
+            where: { id: existing.inspection.id },
+            select: { status: true },
+          });
+          if (lockedInsp?.status === 'APPROVED') {
             throw new ConflictError('Cannot reassign supervisor after inspection is approved');
           }
           await tx.inspection.update({
@@ -521,7 +535,12 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         }
 
         if (existing.inspection && supervisorId && supervisorId !== existing.assignedSupervisorId) {
-          if (existing.inspection.status === 'APPROVED') {
+          await tx.$executeRaw`SELECT 1 FROM inspections WHERE id = ${existing.inspection.id}::uuid AND tenant_id = ${principal.tenantId!}::uuid FOR UPDATE`;
+          const lockedInsp = await tx.inspection.findUnique({
+            where: { id: existing.inspection.id },
+            select: { status: true },
+          });
+          if (lockedInsp?.status === 'APPROVED') {
             throw new ConflictError('Cannot reassign supervisor after inspection is approved');
           }
           await tx.inspection.update({
@@ -530,20 +549,27 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
           });
         }
 
+        const nextStatus =
+          existing.status === 'NO_SHOW'
+            ? 'RESCHEDULE_REQUESTED'
+            : supervisorId
+              ? 'CONFIRMED'
+              : 'RESCHEDULE_REQUESTED';
+
         const result = await tx.appointment.update({
           where: { id: existing.id },
           data: {
             scheduledStart: newStart,
             scheduledEnd: newEnd,
             assignedSupervisorId: supervisorId,
-            status: supervisorId ? 'CONFIRMED' : 'RESCHEDULE_REQUESTED',
+            status: nextStatus,
             version: { increment: 1 },
             history: {
               create: {
                 tenantId: principal.tenantId!,
                 eventType: 'RESCHEDULED',
                 previousStatus: existing.status,
-                newStatus: supervisorId ? 'CONFIRMED' : 'RESCHEDULE_REQUESTED',
+                newStatus: nextStatus,
                 previousStart: existing.scheduledStart,
                 previousEnd: existing.scheduledEnd,
                 newStart,
@@ -691,6 +717,10 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
 
         let inspection = appt.inspection;
         if (!inspection) {
+          const site = await tx.customerSite.findFirst({
+            where: { id: appt.siteId, tenantId: principal.tenantId! },
+            select: { propertyType: true },
+          });
           inspection = await tx.inspection.create({
             data: {
               tenantId: principal.tenantId!,
@@ -698,6 +728,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
               customerId: appt.customerId,
               siteId: appt.siteId,
               inspectorTenantUserId: appt.assignedSupervisorId,
+              propertyType: site?.propertyType ?? null,
               status: 'IN_PROGRESS',
             },
           });
