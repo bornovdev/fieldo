@@ -126,10 +126,10 @@ async function main() {
 
   // Platform Super Admin
   const platformAdmin = await prisma.user.upsert({
-    where: { email: 'platform.admin@fieldo.local' },
+    where: { email: 'admin@fieldo.com' },
     update: { fullName: 'Fieldo Platform Admin', platformRole: PlatformRole.PLATFORM_ADMIN, isActive: true },
     create: {
-      email: 'platform.admin@fieldo.local',
+      email: 'admin@fieldo.com',
       fullName: 'Fieldo Platform Admin',
       passwordHash: defaultPassHash,
       platformRole: PlatformRole.PLATFORM_ADMIN,
@@ -198,10 +198,10 @@ async function main() {
 
   // Demo Tenant Owner (Arjun) + Demo Supervisor (Ramesh) matching UI reference names
   const arjun = await prisma.user.upsert({
-    where: { email: 'arjun@sparklecare.local' },
+    where: { email: 'arjun@sparklecare.com' },
     update: {},
     create: {
-      email: 'arjun@sparklecare.local',
+      email: 'arjun@sparklecare.com',
       phone: '+919876500001',
       fullName: 'Arjun',
       passwordHash: defaultPassHash,
@@ -210,10 +210,10 @@ async function main() {
   });
 
   const ramesh = await prisma.user.upsert({
-    where: { email: 'ramesh@sparklecare.local' },
+    where: { email: 'ramesh@sparklecare.com' },
     update: {},
     create: {
-      email: 'ramesh@sparklecare.local',
+      email: 'ramesh@sparklecare.com',
       phone: '+919876500002',
       fullName: 'Ramesh',
       passwordHash: defaultPassHash,
