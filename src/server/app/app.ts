@@ -1,8 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import {
@@ -141,6 +144,30 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.get('/openapi.json', async () => app.swagger());
 
   await registerAllRoutes(app);
+
+  const clientDistDir = path.resolve(process.cwd(), 'dist/client');
+  if (fs.existsSync(path.join(clientDistDir, 'index.html'))) {
+    await app.register(fastifyStatic, {
+      root: clientDistDir,
+      wildcard: false,
+    });
+    app.setNotFoundHandler((request, reply) => {
+      const url = request.raw.url ?? '';
+      if (
+        request.method === 'GET' &&
+        !url.startsWith('/api/') &&
+        !url.startsWith('/health/') &&
+        !url.startsWith('/docs') &&
+        url !== '/openapi.json'
+      ) {
+        return reply.sendFile('index.html');
+      }
+      return reply.status(404).send({
+        error: { code: 'NOT_FOUND', message: `Route ${request.method} ${url} not found` },
+        meta: { requestId: request.id },
+      });
+    });
+  }
 
   return app;
 }
