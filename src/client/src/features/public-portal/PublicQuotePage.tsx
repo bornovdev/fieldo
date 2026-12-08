@@ -47,6 +47,7 @@ export function PublicQuotePage() {
   const [preferredDate, setPreferredDate] = useState('');
   const [comments, setComments] = useState('');
   const [resultNote, setResultNote] = useState<string | null>(null);
+  const [terminalTokens, setTerminalTokens] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,9 +74,12 @@ export function PublicQuotePage() {
           comments: comments || undefined,
           preferredServiceDate: preferredDate ? new Date(preferredDate).toISOString() : undefined,
         },
-      }).then((res) => ({ targetToken, res }));
+      }).then((res) => ({ targetToken, decision, res }));
     },
-    onSuccess: ({ targetToken, res }) => {
+    onSuccess: ({ targetToken, decision, res }) => {
+      if (targetToken && (decision === 'CUSTOMER_APPROVED' || decision === 'CUSTOMER_REJECTED')) {
+        setTerminalTokens((prev) => ({ ...prev, [targetToken]: true }));
+      }
       void qc.invalidateQueries({ queryKey: ['public-quote', targetToken] });
       if (targetToken === token) {
         setResultNote(res.note);
@@ -108,7 +112,8 @@ export function PublicQuotePage() {
   }
 
   const q = quoteQuery.data;
-  const disabled = q.isSuperseded || q.isExpired || q.status === 'CANCELLED';
+  const disabled =
+    q.isSuperseded || q.isExpired || q.status === 'CANCELLED' || Boolean(token && terminalTokens[token]);
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] px-4 py-8">
@@ -123,7 +128,7 @@ export function PublicQuotePage() {
 
         {q.isSuperseded && (
           <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm font-semibold text-[#DC2626]">
-            A newer version of this quotation has been issued. Please use the latest link shared with you.
+            A newer version of this quotation is being prepared or has been issued. Please contact your service provider for the latest link.
           </div>
         )}
 

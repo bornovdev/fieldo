@@ -7,9 +7,17 @@ async function main() {
   await app.ready();
   const spec = app.swagger();
   const outPath = path.resolve(process.cwd(), 'openapi.json');
-  await fs.writeFile(outPath, JSON.stringify(spec, null, 2), 'utf8');
-  console.log(`Exported OpenAPI spec to ${outPath}`);
-  await app.close();
+  const tmpPath = path.resolve(process.cwd(), `.openapi.json.tmp-${process.pid}-${Date.now()}`);
+  try {
+    await fs.writeFile(tmpPath, JSON.stringify(spec, null, 2), 'utf8');
+    await fs.rename(tmpPath, outPath);
+    console.log(`Exported OpenAPI spec to ${outPath}`);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  } finally {
+    await app.close();
+  }
 }
 
 main().catch((err) => {

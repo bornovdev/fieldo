@@ -539,6 +539,7 @@ model PlatformTenantInvoice {
   tenant   Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   payments PlatformTenantInvoicePayment[]
 
+  @@unique([id, tenantId])
   @@index([tenantId, periodStart, periodEnd])
   @@map("platform_tenant_invoices")
 }
@@ -556,7 +557,7 @@ model PlatformTenantInvoicePayment {
   idempotencyKey    String?  @unique @map("idempotency_key")
   createdAt         DateTime @default(now()) @map("created_at")
 
-  platformInvoice PlatformTenantInvoice @relation(fields: [platformInvoiceId], references: [id], onDelete: Restrict)
+  platformInvoice PlatformTenantInvoice @relation(fields: [platformInvoiceId, tenantId], references: [id, tenantId], onDelete: Restrict, map: "platform_tenant_invoice_payments_platform_invoice_id_fkey")
 
   @@index([tenantId])
   @@index([platformInvoiceId])

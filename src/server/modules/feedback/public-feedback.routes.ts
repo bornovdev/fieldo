@@ -62,15 +62,16 @@ export async function registerPublicFeedbackRoutes(app: FastifyInstance): Promis
     async (request, reply) => {
       const tokenHash = hashOpaqueToken(request.params.token);
       const saved = await withPlatformBypassDb(async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM feedback WHERE public_access_token_hash = ${tokenHash} FOR UPDATE`;
+        const now = new Date();
         const fb = await tx.feedback.findUnique({
           where: { publicAccessTokenHash: tokenHash },
           include: { job: { select: { jobNumber: true } } },
         });
         if (!fb) throw new NotFoundError('Feedback link is invalid');
         if (fb.status === 'RECEIVED') throw new ConflictError('Feedback already submitted');
-        if (fb.expiresAt && fb.expiresAt <= new Date()) throw new ConflictError('Feedback link expired');
+        if (fb.expiresAt && fb.expiresAt <= now) throw new ConflictError('Feedback link expired');
 
-        const now = new Date();
         const updatedCount = await tx.feedback.updateMany({
           where: {
             id: fb.id,

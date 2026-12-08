@@ -360,20 +360,50 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
           return grouped.map((g) => ({ status: g.status, count: g._count._all }));
         }
         if (reportType === 'finance') {
-          const invs = await tx.invoice.findMany({
-            where: { tenantId: principal.tenantId!, status: { not: 'VOID' } },
-            select: { invoiceNumber: true, status: true, currency: true, totalAmount: true, paidAmount: true, issuedAt: true },
-            orderBy: { createdAt: 'desc' },
-          });
-          return invs.map((i) => ({
-            invoiceNumber: i.invoiceNumber,
-            status: i.status,
-            currency: i.currency,
-            totalAmount: i.totalAmount.toString(),
-            paidAmount: i.paidAmount.toString(),
-            outstanding: roundMoney(new Decimal(i.totalAmount.toString()).minus(i.paidAmount.toString())),
-            issuedAt: i.issuedAt ? i.issuedAt.toISOString().slice(0, 10) : '',
-          }));
+          if (request.query.format !== 'csv') {
+            const invs = await tx.invoice.findMany({
+              where: { tenantId: principal.tenantId!, status: { not: 'VOID' } },
+              select: { invoiceNumber: true, status: true, currency: true, totalAmount: true, paidAmount: true, issuedAt: true },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: 200,
+            });
+            return invs.map((i) => ({
+              invoiceNumber: i.invoiceNumber,
+              status: i.status,
+              currency: i.currency,
+              totalAmount: i.totalAmount.toString(),
+              paidAmount: i.paidAmount.toString(),
+              outstanding: roundMoney(new Decimal(i.totalAmount.toString()).minus(i.paidAmount.toString())),
+              issuedAt: i.issuedAt ? i.issuedAt.toISOString().slice(0, 10) : '',
+            }));
+          }
+
+          const allRows: Array<Record<string, unknown>> = [];
+          let cursorId: string | undefined;
+          const batchSize = 500;
+          while (true) {
+            const batch = await tx.invoice.findMany({
+              where: { tenantId: principal.tenantId!, status: { not: 'VOID' } },
+              select: { id: true, invoiceNumber: true, status: true, currency: true, totalAmount: true, paidAmount: true, issuedAt: true },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: batchSize,
+              ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+            });
+            for (const i of batch) {
+              allRows.push({
+                invoiceNumber: i.invoiceNumber,
+                status: i.status,
+                currency: i.currency,
+                totalAmount: i.totalAmount.toString(),
+                paidAmount: i.paidAmount.toString(),
+                outstanding: roundMoney(new Decimal(i.totalAmount.toString()).minus(i.paidAmount.toString())),
+                issuedAt: i.issuedAt ? i.issuedAt.toISOString().slice(0, 10) : '',
+              });
+            }
+            if (batch.length < batchSize) break;
+            cursorId = batch[batch.length - 1]!.id;
+          }
+          return allRows;
         }
         // workload
         const staff = await tx.tenantUser.findMany({

@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, ExternalLink, FilePlus2, GitBranch, Send, ShieldAlert } from 'lucide-react';
-import { apiRequest, ApiError, getAccessToken } from '@/api/client';
+import { API_BASE_URL, apiRequest, apiRequestWithMeta, ApiError, getAccessToken } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
 import { StatusChip } from '@/design-system/components/StatusChip';
 
@@ -39,6 +39,7 @@ interface QuotationVersion {
   validUntil?: string | null;
   termsAndConditions?: string | null;
   sentAt: string | null;
+  updatedAt?: string;
   lines: QuotationVersionLine[];
 }
 
@@ -101,12 +102,18 @@ export function QuotationsPage() {
   const [draftValidDays, setDraftValidDays] = useState('15');
   const [draftDiscount, setDraftDiscount] = useState('');
 
-  const listQuery = useQuery({
+  const listQuery = useInfiniteQuery({
     queryKey: ['quotations', activeTenant?.id],
-    queryFn: () => apiRequest<QuotationListRow[]>('/quotations'),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      apiRequestWithMeta<QuotationListRow[]>(
+        pageParam ? `/quotations?limit=50&cursor=${encodeURIComponent(pageParam)}` : '/quotations?limit=50',
+      ),
+    getNextPageParam: (lastPage) => (lastPage.meta?.hasMore ? lastPage.meta.nextCursor ?? undefined : undefined),
   });
 
-  const activeId = selectedId ?? listQuery.data?.[0]?.id ?? null;
+  const quotationRows = (listQuery.data?.pages ?? []).flatMap((p) => p.data);
+  const activeId = selectedId ?? quotationRows[0]?.id ?? null;
 
   const detailQuery = useQuery({
     queryKey: ['quotation', activeTenant?.id, activeId],
@@ -141,21 +148,36 @@ export function QuotationsPage() {
   });
 
   const approveInternalMut = useMutation({
-    mutationFn: () => apiRequest(`/quotations/${activeId}/approve-internal`, { method: 'POST' }),
+    mutationFn: (precondition: { expectedVersion: number; expectedUpdatedAt?: string }) =>
+      apiRequest(`/quotations/${activeId}/approve-internal`, {
+        method: 'POST',
+        body: precondition,
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
       void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, activeId] });
       setNotice('Internal exception approved.');
       setErrorMsg(null);
     },
-    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to approve internal exception'),
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 409) {
+        void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, activeId] });
+      }
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to approve internal exception');
+    },
   });
 
   const sendMut = useMutation({
-    mutationFn: (quotationId: string) =>
+    mutationFn: (params: { quotationId: string; expectedVersion: number; expectedUpdatedAt?: string }) =>
       apiRequest<{ quotationId: string; versionNumber: number; publicPath: string; dispatchNotice: string }>(
-        `/quotations/${quotationId}/send`,
-        { method: 'POST' },
+        `/quotations/${params.quotationId}/send`,
+        {
+          method: 'POST',
+          body: {
+            expectedVersion: params.expectedVersion,
+            expectedUpdatedAt: params.expectedUpdatedAt,
+          },
+        },
       ),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['quotations'] });
@@ -167,7 +189,29 @@ export function QuotationsPage() {
       setNotice(`Quotation locked & queued. ${res.dispatchNotice}`);
       setErrorMsg(null);
     },
-    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to send quotation'),
+    onError: (err, vars) => {
+      if (err instanceof ApiError && err.status === 409) {
+        void qc.invalidateQueries({ queryKey: ['quotation', activeTenant?.id, vars.quotationId] });
+      }
+      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to send quotation');
+    },
+  });
+
+  const reissueLinkMut = useMutation({
+    mutationFn: (quotationId: string) =>
+      apiRequest<{ quotationId: string; versionNumber: number; publicPath: string }>(
+        `/quotations/${quotationId}/reissue-link`,
+        { method: 'POST' },
+      ),
+    onSuccess: (res) => {
+      setShareLinks((prev) => ({
+        ...prev,
+        [res.quotationId]: { versionNumber: res.versionNumber, publicPath: res.publicPath },
+      }));
+      setNotice('Customer approval link reissued.');
+      setErrorMsg(null);
+    },
+    onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to reissue customer link'),
   });
 
   const reviseMut = useMutation({
@@ -219,7 +263,7 @@ export function QuotationsPage() {
       setErrorMsg('Popup blocked by browser. Please allow popups to preview the quotation PDF.');
       return;
     }
-    const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1';
+    const base = API_BASE_URL;
     const token = getAccessToken();
     try {
       const res = await fetch(`${base}/quotations/${activeId}/document`, {
@@ -243,6 +287,11 @@ export function QuotationsPage() {
   const detail = detailQuery.data;
   const activeVersion =
     detail?.versions?.find((v) => v.versionNumber === detail.currentVersionNumber) ?? detail?.versions?.[0] ?? null;
+
+  useEffect(() => {
+    setDraftValidDays('15');
+    setDraftDiscount(activeVersion?.discountPercent ?? '');
+  }, [detail?.id, activeVersion?.id, activeVersion?.discountPercent]);
   const shareTarget =
     detail && shareLinks[detail.id]
       ? { quotationId: detail.id, ...shareLinks[detail.id]! }
@@ -342,7 +391,7 @@ export function QuotationsPage() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-2.5 lg:col-span-4">
-          {(listQuery.data ?? []).map((q) => (
+          {quotationRows.map((q) => (
             <button
               key={q.id}
               type="button"
@@ -368,6 +417,16 @@ export function QuotationsPage() {
               </div>
             </button>
           ))}
+          {listQuery.hasNextPage && (
+            <button
+              type="button"
+              disabled={listQuery.isFetchingNextPage}
+              onClick={() => void listQuery.fetchNextPage()}
+              className="w-full rounded-xl border border-[#DEC6B1] bg-[#FAF4EE] px-4 py-2 text-xs font-semibold text-[#6D4123] hover:bg-[#F5EBE1] disabled:opacity-50"
+            >
+              {listQuery.isFetchingNextPage ? 'Loading...' : 'Load More Quotations'}
+            </button>
+          )}
         </div>
 
         <div className="lg:col-span-8">
@@ -401,7 +460,12 @@ export function QuotationsPage() {
                   {canApproveException && activeVersion.requiresInternalApproval && (
                     <button
                       type="button"
-                      onClick={() => approveInternalMut.mutate()}
+                      onClick={() =>
+                        approveInternalMut.mutate({
+                          expectedVersion: activeVersion.versionNumber,
+                          expectedUpdatedAt: activeVersion.updatedAt,
+                        })
+                      }
                       className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] px-3 py-2 text-xs font-semibold text-white"
                     >
                       <ShieldAlert className="h-3.5 w-3.5" />
@@ -451,11 +515,28 @@ export function QuotationsPage() {
                   {canWrite && !activeVersion.isLocked && (
                     <button
                       type="button"
-                      onClick={() => sendMut.mutate(detail.id)}
+                      onClick={() =>
+                        sendMut.mutate({
+                          quotationId: detail.id,
+                          expectedVersion: activeVersion.versionNumber,
+                          expectedUpdatedAt: activeVersion.updatedAt,
+                        })
+                      }
                       className="inline-flex items-center gap-1.5 rounded-xl bg-[#83502D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#6D4123]"
                     >
                       <Send className="h-3.5 w-3.5" />
                       <span>Lock &amp; Send Quote</span>
+                    </button>
+                  )}
+                  {canWrite && activeVersion.isLocked && activeVersion.status === 'SENT' && !shareTarget && (
+                    <button
+                      type="button"
+                      disabled={reissueLinkMut.isPending}
+                      onClick={() => reissueLinkMut.mutate(detail.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEC6B1] bg-[#FAF4EE] px-3 py-2 text-xs font-semibold text-[#6D4123] disabled:opacity-60"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>{reissueLinkMut.isPending ? 'Reissuing...' : 'Re-issue Customer Link'}</span>
                     </button>
                   )}
                   {canWrite && activeVersion.isLocked && (

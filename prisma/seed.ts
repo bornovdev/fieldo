@@ -144,6 +144,10 @@ async function main() {
           },
         });
         console.log(`Bootstrapped platform admin account: ${adminEmail}`);
+      } else if (existing.platformRole !== PlatformRole.PLATFORM_ADMIN || !existing.isActive) {
+        throw new Error(
+          `Cannot bootstrap platform admin: existing account for ${adminEmail} is not an active PLATFORM_ADMIN`,
+        );
       }
     }
     console.log('Skipping demo fixtures (set ALLOW_DEMO_SEED=true to seed demo data).');
@@ -211,26 +215,6 @@ async function main() {
     });
   });
 
-  await prisma.platformTenantBillingConfig.upsert({
-    where: { tenantId: demoTenant.id },
-    update: {},
-    create: {
-      tenantId: demoTenant.id,
-      billingMode: PlatformBillingMode.COMBINED,
-      perAppointmentEnabled: true,
-      perAppointmentFee: '50.00',
-      billableAppointmentStatuses: ['COMPLETED'],
-      invoicePercentEnabled: true,
-      invoicePercentageRate: '2.50',
-      invoicePercentBasis: PlatformInvoicePercentBasis.SUBTOTAL,
-      billableInvoiceStatuses: ['ISSUED', 'PARTIALLY_PAID', 'PAID'],
-      billingCurrency: 'INR',
-      taxRatePercent: '18.00',
-      notes: 'Pilot tenant billing rule: ₹50/completed appointment + 2.5% of customer invoice subtotal',
-      updatedByUserId: platformAdmin.id,
-    },
-  });
-
   // Demo Tenant Owner (Arjun) + Demo Supervisor (Ramesh) matching UI reference names
   const arjun = await prisma.user.upsert({
     where: { email: 'arjun@sparklecare.com' },
@@ -259,22 +243,43 @@ async function main() {
   const ownerRoleId = roleIdByCode.get('TENANT_OWNER')!;
   const supervisorRoleId = roleIdByCode.get('SUPERVISOR')!;
 
-  await prisma.tenantUser.upsert({
-    where: { tenantId_userId: { tenantId: demoTenant.id, userId: arjun.id } },
-    update: { roleId: ownerRoleId, isActive: true },
-    create: { tenantId: demoTenant.id, userId: arjun.id, roleId: ownerRoleId, isActive: true },
-  });
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${demoTenant.id}, true)`;
 
-  const rameshMembership = await prisma.tenantUser.upsert({
-    where: { tenantId_userId: { tenantId: demoTenant.id, userId: ramesh.id } },
-    update: { roleId: supervisorRoleId, isActive: true },
-    create: { tenantId: demoTenant.id, userId: ramesh.id, roleId: supervisorRoleId, isActive: true },
-  });
+    await tx.platformTenantBillingConfig.upsert({
+      where: { tenantId: demoTenant.id },
+      update: {},
+      create: {
+        tenantId: demoTenant.id,
+        billingMode: PlatformBillingMode.COMBINED,
+        perAppointmentEnabled: true,
+        perAppointmentFee: '50.00',
+        billableAppointmentStatuses: ['COMPLETED'],
+        invoicePercentEnabled: true,
+        invoicePercentageRate: '2.50',
+        invoicePercentBasis: PlatformInvoicePercentBasis.SUBTOTAL,
+        billableInvoiceStatuses: ['ISSUED', 'PARTIALLY_PAID', 'PAID'],
+        billingCurrency: 'INR',
+        taxRatePercent: '18.00',
+        notes: 'Pilot tenant billing rule: ₹50/completed appointment + 2.5% of customer invoice subtotal',
+        updatedByUserId: platformAdmin.id,
+      },
+    });
 
-  // Phase 1B Starter Service Catalogue & Templates for demo tenant (under bypass_rls)
-  const { catDeepClean, catSpecialized } = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'true', true)`;
-    const deep = await tx.serviceCategory.upsert({
+    await tx.tenantUser.upsert({
+      where: { tenantId_userId: { tenantId: demoTenant.id, userId: arjun.id } },
+      update: { roleId: ownerRoleId, isActive: true },
+      create: { tenantId: demoTenant.id, userId: arjun.id, roleId: ownerRoleId, isActive: true },
+    });
+
+    const rameshMembership = await tx.tenantUser.upsert({
+      where: { tenantId_userId: { tenantId: demoTenant.id, userId: ramesh.id } },
+      update: { roleId: supervisorRoleId, isActive: true },
+      create: { tenantId: demoTenant.id, userId: ramesh.id, roleId: supervisorRoleId, isActive: true },
+    });
+
+    // Phase 1B Starter Service Catalogue & Templates for demo tenant
+    const catDeepClean = await tx.serviceCategory.upsert({
       where: { tenantId_name: { tenantId: demoTenant.id, name: 'Home Deep Cleaning' } },
       update: {},
       create: {
@@ -285,7 +290,7 @@ async function main() {
       },
     });
 
-    const spec = await tx.serviceCategory.upsert({
+    const catSpecialized = await tx.serviceCategory.upsert({
       where: { tenantId_name: { tenantId: demoTenant.id, name: 'Specialized Surfaces & Units' } },
       update: {},
       create: {
@@ -295,150 +300,147 @@ async function main() {
         sortOrder: 2,
       },
     });
-    return { catDeepClean: deep, catSpecialized: spec };
-  });
 
-  const checklistRoom = await prisma.checklistTemplate.upsert({
-    where: { tenantId_name: { tenantId: demoTenant.id, name: 'Standard Room Deep Clean' } },
-    update: {},
-    create: {
-      tenantId: demoTenant.id,
-      name: 'Standard Room Deep Clean',
-      description: 'Required steps for living rooms and bedrooms',
-      items: {
-        create: [
-          { tenantId: demoTenant.id, label: 'Dry dusting of ceiling, fans & cobwebs', isRequired: true, requiresPhoto: false, sortOrder: 1 },
-          { tenantId: demoTenant.id, label: 'Window tracks, glass & grill wipe-down', isRequired: true, requiresPhoto: true, sortOrder: 2 },
-          { tenantId: demoTenant.id, label: 'Single-disc floor scrubbing & vacuuming', isRequired: true, requiresPhoto: true, sortOrder: 3 },
-        ],
-      },
-    },
-  });
-
-  const starterServices = [
-    {
-      categoryId: catDeepClean.id,
-      name: 'Room Floor & Surface Deep Clean',
-      description: 'Mechanized scrubbing, cobweb removal, skirting and window wipe',
-      customerSpecification: 'Includes single-disc floor scrubbing, dry dusting and glass wipe.',
-      measurementType: 'AREA' as const,
-      inputUnit: 'ft',
-      billingUnit: 'sq_ft',
-      pricingScope: 'PER_ROOM' as const,
-      defaultRate: '18.00',
-      taxRatePercent: '18.00',
-      estimatedDurationMinutes: 45,
-      checklistTemplateId: checklistRoom.id,
-    },
-    {
-      categoryId: catSpecialized.id,
-      name: 'Bathroom Descaling & Sanitization',
-      description: 'Hard-water stain removal, tile grouting, sanitaryware disinfection',
-      customerSpecification: 'Includes acid-free tile descaling, mirror polish and exhaust wipe.',
-      measurementType: 'COUNT' as const,
-      inputUnit: 'unit',
-      billingUnit: 'unit',
-      pricingScope: 'PER_ITEM' as const,
-      defaultRate: '650.00',
-      taxRatePercent: '18.00',
-      estimatedDurationMinutes: 40,
-      checklistTemplateId: null,
-    },
-    {
-      categoryId: catSpecialized.id,
-      name: 'Modular Kitchen Degreasing',
-      description: 'Chimney exterior, hob, backsplash, cabinet exterior & sink sanitization',
-      customerSpecification: 'Steam/degreaser treatment on tiles, cabinets and kitchen counter.',
-      measurementType: 'FIXED_QUANTITY' as const,
-      inputUnit: 'unit',
-      billingUnit: 'unit',
-      pricingScope: 'PER_ROOM' as const,
-      defaultRate: '1850.00',
-      taxRatePercent: '18.00',
-      estimatedDurationMinutes: 90,
-      checklistTemplateId: null,
-    },
-  ];
-
-  for (const svc of starterServices) {
-    const createdSvc = await prisma.service.upsert({
-      where: { tenantId_name: { tenantId: demoTenant.id, name: svc.name } },
+    const checklistRoom = await tx.checklistTemplate.upsert({
+      where: { tenantId_name: { tenantId: demoTenant.id, name: 'Standard Room Deep Clean' } },
       update: {},
       create: {
         tenantId: demoTenant.id,
-        ...svc,
+        name: 'Standard Room Deep Clean',
+        description: 'Required steps for living rooms and bedrooms',
+        items: {
+          create: [
+            { tenantId: demoTenant.id, label: 'Dry dusting of ceiling, fans & cobwebs', isRequired: true, requiresPhoto: false, sortOrder: 1 },
+            { tenantId: demoTenant.id, label: 'Window tracks, glass & grill wipe-down', isRequired: true, requiresPhoto: true, sortOrder: 2 },
+            { tenantId: demoTenant.id, label: 'Single-disc floor scrubbing & vacuuming', isRequired: true, requiresPhoto: true, sortOrder: 3 },
+          ],
+        },
       },
     });
-    await prisma.servicePriceVersion.upsert({
-      where: { serviceId_versionNumber: { serviceId: createdSvc.id, versionNumber: 1 } },
+
+    const starterServices = [
+      {
+        categoryId: catDeepClean.id,
+        name: 'Room Floor & Surface Deep Clean',
+        description: 'Mechanized scrubbing, cobweb removal, skirting and window wipe',
+        customerSpecification: 'Includes single-disc floor scrubbing, dry dusting and glass wipe.',
+        measurementType: 'AREA' as const,
+        inputUnit: 'ft',
+        billingUnit: 'sq_ft',
+        pricingScope: 'PER_ROOM' as const,
+        defaultRate: '18.00',
+        taxRatePercent: '18.00',
+        estimatedDurationMinutes: 45,
+        checklistTemplateId: checklistRoom.id,
+      },
+      {
+        categoryId: catSpecialized.id,
+        name: 'Bathroom Descaling & Sanitization',
+        description: 'Hard-water stain removal, tile grouting, sanitaryware disinfection',
+        customerSpecification: 'Includes acid-free tile descaling, mirror polish and exhaust wipe.',
+        measurementType: 'COUNT' as const,
+        inputUnit: 'unit',
+        billingUnit: 'unit',
+        pricingScope: 'PER_ITEM' as const,
+        defaultRate: '650.00',
+        taxRatePercent: '18.00',
+        estimatedDurationMinutes: 40,
+        checklistTemplateId: null,
+      },
+      {
+        categoryId: catSpecialized.id,
+        name: 'Modular Kitchen Degreasing',
+        description: 'Chimney exterior, hob, backsplash, cabinet exterior & sink sanitization',
+        customerSpecification: 'Steam/degreaser treatment on tiles, cabinets and kitchen counter.',
+        measurementType: 'FIXED_QUANTITY' as const,
+        inputUnit: 'unit',
+        billingUnit: 'unit',
+        pricingScope: 'PER_ROOM' as const,
+        defaultRate: '1850.00',
+        taxRatePercent: '18.00',
+        estimatedDurationMinutes: 90,
+        checklistTemplateId: null,
+      },
+    ];
+
+    for (const svc of starterServices) {
+      const createdSvc = await tx.service.upsert({
+        where: { tenantId_name: { tenantId: demoTenant.id, name: svc.name } },
+        update: {},
+        create: {
+          tenantId: demoTenant.id,
+          ...svc,
+        },
+      });
+      await tx.servicePriceVersion.upsert({
+        where: { serviceId_versionNumber: { serviceId: createdSvc.id, versionNumber: 1 } },
+        update: {},
+        create: {
+          tenantId: demoTenant.id,
+          serviceId: createdSvc.id,
+          versionNumber: 1,
+          unitRate: svc.defaultRate,
+          taxRatePercent: svc.taxRatePercent,
+          reason: 'Initial seeded rate',
+          createdByUserId: arjun.id,
+        },
+      });
+    }
+
+    await tx.roomTemplate.upsert({
+      where: { tenantId_name: { tenantId: demoTenant.id, name: '3 BHK Apartment Standard' } },
       update: {},
       create: {
         tenantId: demoTenant.id,
-        serviceId: createdSvc.id,
-        versionNumber: 1,
-        unitRate: svc.defaultRate,
-        taxRatePercent: svc.taxRatePercent,
-        reason: 'Initial seeded rate',
+        name: '3 BHK Apartment Standard',
+        propertyType: '3 BHK Apartment',
+        roomsJson: [
+          { name: 'Living & Dining Room', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
+          { name: 'Master Bedroom', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
+          { name: 'Bedroom 2', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
+          { name: 'Bedroom 3', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
+          { name: 'Kitchen', defaultMeasurementType: 'FIXED_QUANTITY', defaultUnit: 'unit' },
+          { name: 'Bathrooms', defaultMeasurementType: 'COUNT', defaultUnit: 'unit' },
+        ],
+      },
+    });
+
+    // Demo Customers, Sites, Conversation & Enquiries
+    const custMeera = await tx.customer.upsert({
+      where: { tenantId_phoneE164: { tenantId: demoTenant.id, phoneE164: '+919847011223' } },
+      update: {},
+      create: {
+        tenantId: demoTenant.id,
+        fullName: 'Meera Nair',
+        phoneE164: '+919847011223',
+        email: 'meera.nair@example.com',
+        notes: 'Prefers morning slots between 10 AM and 12 PM',
         createdByUserId: arjun.id,
       },
     });
-  }
 
-  await prisma.roomTemplate.upsert({
-    where: { tenantId_name: { tenantId: demoTenant.id, name: '3 BHK Apartment Standard' } },
-    update: {},
-    create: {
-      tenantId: demoTenant.id,
-      name: '3 BHK Apartment Standard',
-      propertyType: '3 BHK Apartment',
-      roomsJson: [
-        { name: 'Living & Dining Room', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
-        { name: 'Master Bedroom', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
-        { name: 'Bedroom 2', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
-        { name: 'Bedroom 3', defaultMeasurementType: 'AREA', defaultUnit: 'ft' },
-        { name: 'Kitchen', defaultMeasurementType: 'FIXED_QUANTITY', defaultUnit: 'unit' },
-        { name: 'Bathrooms', defaultMeasurementType: 'COUNT', defaultUnit: 'unit' },
-      ],
-    },
-  });
+    const existingSite = await tx.customerSite.findFirst({
+      where: { tenantId: demoTenant.id, customerId: custMeera.id, label: 'Greenwood Apartments' },
+    });
+    const siteGreenwood =
+      existingSite ??
+      (await tx.customerSite.create({
+        data: {
+          tenantId: demoTenant.id,
+          customerId: custMeera.id,
+          label: 'Greenwood Apartments',
+          propertyType: '3 BHK Apartment',
+          addressLine1: 'Flat 7B, Greenwood Apartments, Infopark Road',
+          city: 'Kakkanad, Kochi',
+          postalCode: '682030',
+          accessNotes: 'Visitor parking near Tower B; ask security for intercom 702.',
+        },
+      }));
 
-  // Demo Customers, Sites, Conversation & Enquiries
-  const custMeera = await prisma.customer.upsert({
-    where: { tenantId_phoneE164: { tenantId: demoTenant.id, phoneE164: '+919847011223' } },
-    update: {},
-    create: {
-      tenantId: demoTenant.id,
-      fullName: 'Meera Nair',
-      phoneE164: '+919847011223',
-      email: 'meera.nair@example.com',
-      notes: 'Prefers morning slots between 10 AM and 12 PM',
-      createdByUserId: arjun.id,
-    },
-  });
-
-  const existingSite = await prisma.customerSite.findFirst({
-    where: { tenantId: demoTenant.id, customerId: custMeera.id, label: 'Greenwood Apartments' },
-  });
-  const siteGreenwood =
-    existingSite ??
-    (await prisma.customerSite.create({
-      data: {
-        tenantId: demoTenant.id,
-        customerId: custMeera.id,
-        label: 'Greenwood Apartments',
-        propertyType: '3 BHK Apartment',
-        addressLine1: 'Flat 7B, Greenwood Apartments, Infopark Road',
-        city: 'Kakkanad, Kochi',
-        postalCode: '682030',
-        accessNotes: 'Visitor parking near Tower B; ask security for intercom 702.',
-      },
-    }));
-
-  const existingEnquiry = await prisma.enquiry.findUnique({
-    where: { tenantId_enquiryNumber: { tenantId: demoTenant.id, enquiryNumber: 'ENQ-0001' } },
-  });
-  if (!existingEnquiry) {
-    await prisma.$transaction(async (tx) => {
+    const existingEnquiry = await tx.enquiry.findUnique({
+      where: { tenantId_enquiryNumber: { tenantId: demoTenant.id, enquiryNumber: 'ENQ-0001' } },
+    });
+    if (!existingEnquiry) {
       const conv = await tx.conversation.create({
         data: {
           tenantId: demoTenant.id,
@@ -482,40 +484,38 @@ async function main() {
           createdByUserId: arjun.id,
         },
       });
+    }
+
+    // Phase 1C Starter Appointment & Inspection for Greenwood Apartments
+    const existingApt = await tx.appointment.findUnique({
+      where: { tenantId_appointmentNumber: { tenantId: demoTenant.id, appointmentNumber: 'APT-0001' } },
     });
-  }
+    let apt = existingApt;
+    if (!apt) {
+      const start = new Date();
+      start.setUTCHours(4, 30, 0, 0); // 10:00 AM IST
+      const end = new Date(start.getTime() + 120 * 60_000);
 
-  // Phase 1C Starter Appointment & Inspection for Greenwood Apartments
-  const existingApt = await prisma.appointment.findUnique({
-    where: { tenantId_appointmentNumber: { tenantId: demoTenant.id, appointmentNumber: 'APT-0001' } },
-  });
-  let apt = existingApt;
-  if (!apt) {
-    const start = new Date();
-    start.setUTCHours(4, 30, 0, 0); // 10:00 AM IST
-    const end = new Date(start.getTime() + 120 * 60_000);
+      apt = await tx.appointment.create({
+        data: {
+          tenantId: demoTenant.id,
+          appointmentNumber: 'APT-0001',
+          status: 'CONFIRMED',
+          customerId: custMeera.id,
+          siteId: siteGreenwood.id,
+          assignedSupervisorId: rameshMembership.id,
+          scheduledStart: start,
+          scheduledEnd: end,
+          notes: '3 BHK site inspection before deep cleaning quotation',
+          createdByUserId: arjun.id,
+        },
+      });
+    }
 
-    apt = await prisma.appointment.create({
-      data: {
-        tenantId: demoTenant.id,
-        appointmentNumber: 'APT-0001',
-        status: 'CONFIRMED',
-        customerId: custMeera.id,
-        siteId: siteGreenwood.id,
-        assignedSupervisorId: rameshMembership.id,
-        scheduledStart: start,
-        scheduledEnd: end,
-        notes: '3 BHK site inspection before deep cleaning quotation',
-        createdByUserId: arjun.id,
-      },
+    const existingInsp = await tx.inspection.findUnique({
+      where: { appointmentId: apt.id },
     });
-  }
-
-  const existingInsp = await prisma.inspection.findUnique({
-    where: { appointmentId: apt.id },
-  });
-  if (!existingInsp) {
-    await prisma.$transaction(async (tx) => {
+    if (!existingInsp) {
       const firstSvc = await tx.service.findFirst({
         where: { tenantId: demoTenant.id, measurementType: 'AREA' },
       });
@@ -526,7 +526,7 @@ async function main() {
           appointmentId: apt.id,
           customerId: apt.customerId,
           siteId: apt.siteId,
-          inspectorTenantUserId: apt.inspectorTenantUserId ?? rameshMembership.id,
+          inspectorTenantUserId: apt.assignedSupervisorId ?? rameshMembership.id,
           status: 'IN_PROGRESS',
           propertyType: '3 BHK Apartment',
           rooms: {
@@ -570,8 +570,8 @@ async function main() {
           },
         });
       }
-    });
-  }
+    }
+  });
 
   console.log('Seed completed.');
 }

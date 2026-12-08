@@ -86,7 +86,7 @@ export async function registerEnquiryRoutes(app: FastifyInstance): Promise<void>
           customerId: z.string().uuid(),
           siteId: z.string().uuid().optional(),
           source: z.enum(['WHATSAPP', 'PHONE', 'WEB', 'WALK_IN', 'REFERRAL', 'MANUAL']).default('MANUAL'),
-          requestedServiceSummary: z.string().min(2).max(500),
+          requestedServiceSummary: z.string().trim().min(2).max(500),
           propertyType: z.string().max(120).optional(),
           preferredDate: z.string().datetime().optional(),
           notes: z.string().max(1000).optional(),
@@ -285,7 +285,7 @@ export async function registerEnquiryRoutes(app: FastifyInstance): Promise<void>
         summary: 'Request missing details from customer (queues WhatsApp placeholder message)',
         security: [{ bearerAuth: [] }],
         params: z.object({ enquiryId: z.string().uuid() }),
-        body: z.object({ messageBody: z.string().min(2).max(1000) }),
+        body: z.object({ messageBody: z.string().trim().min(2).max(1000) }),
       },
     },
     async (request, reply) => {
@@ -421,7 +421,7 @@ export async function registerEnquiryRoutes(app: FastifyInstance): Promise<void>
         summary: 'Close enquiry as lost with reason',
         security: [{ bearerAuth: [] }],
         params: z.object({ enquiryId: z.string().uuid() }),
-        body: z.object({ reason: z.string().min(2).max(300) }),
+        body: z.object({ reason: z.string().trim().min(2).max(300) }),
       },
     },
     async (request, reply) => {

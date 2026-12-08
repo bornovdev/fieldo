@@ -281,7 +281,7 @@
         ],
         "description": "Browser clients authenticate via the HttpOnly `fieldo_refresh_token` cookie (`refreshCookieAuth`) with an empty body or `{}`. Mobile clients pass `refreshToken` in the JSON body.",
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -2369,6 +2369,8 @@
                   },
                   "sortOrder": {
                     "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
                     "default": 0
                   }
                 },
@@ -2652,7 +2654,7 @@
                   },
                   "unitCost": {
                     "type": "string",
-                    "pattern": "^\\d+(\\.\\d{1,2})?$",
+                    "pattern": "^\\d{1,10}(\\.\\d{1,2})?$",
                     "default": "0.00"
                   },
                   "notes": {
@@ -3800,9 +3802,31 @@
     },
     "/api/v1/inspections": {
       "get": {
-        "summary": "List inspections (role-scoped: Supervisor sees assigned only)",
+        "summary": "List inspections with cursor pagination (role-scoped: Supervisor sees assigned only)",
         "tags": [
           "Inspections"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          }
         ],
         "security": [
           {
@@ -4988,9 +5012,6 @@
                     "minItems": 1
                   }
                 },
-                "required": [
-                  "lines"
-                ],
                 "additionalProperties": false
               }
             }
@@ -5110,6 +5131,35 @@
             }
           }
         },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "quotationId",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/v1/quotations/{quotationId}/reissue-link": {
+      "post": {
+        "summary": "Reissue a customer approval link for an already-sent quotation version without re-dispatching",
+        "tags": [
+          "Quotations"
+        ],
         "parameters": [
           {
             "schema": {

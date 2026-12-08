@@ -111,6 +111,9 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
         confirmImmediately: true,
       },
     });
+    if (partialRes.statusCode === 201) {
+      createdAppointmentIds.push(partialRes.json().data.id);
+    }
     expect(partialRes.statusCode).toBe(409);
   });
 
@@ -166,11 +169,12 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
     });
     expect(syncRes.statusCode).toBe(200);
     const syncedData = syncRes.json().data;
+    const syncedVersion = syncedData.version as number;
     expect(syncedData.rooms).toHaveLength(1);
     expect(syncedData.measurements[0].calculatedQuantity).toBe('120');
     expect(syncedData.measurements[0].calculatedUnit).toBe('sq_ft');
 
-    // Re-syncing identical clientRefId must not duplicate
+    // Re-syncing identical clientRefId must not duplicate or bump version
     const resyncRes = await app.inject({
       method: 'POST',
       url: `/api/v1/inspections/${inspectionId}/sync`,
@@ -191,8 +195,55 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
       },
     });
     expect(resyncRes.statusCode).toBe(200);
+    expect(resyncRes.json().data.version).toBe(syncedVersion);
     expect(resyncRes.json().data.rooms).toHaveLength(1);
     expect(resyncRes.json().data.measurements).toHaveLength(1);
+
+    // Apply a newer edit (length: 14 -> 140 sq_ft), then retry the old payload and confirm newer value remains
+    const newerEditRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/inspections/${inspectionId}/sync`,
+      headers: { authorization: `Bearer ${supToken}` },
+      payload: {
+        expectedVersion: syncedVersion,
+        rooms: [{ clientRefId: 'offline-room-1', name: 'Master Bedroom' }],
+        measurements: [
+          {
+            clientRefId: 'offline-meas-1',
+            roomClientRefId: 'offline-room-1',
+            measurementType: 'AREA',
+            inputUnit: 'ft',
+            length: 14,
+            breadth: 10,
+            capturedOffline: true,
+          },
+        ],
+      },
+    });
+    expect(newerEditRes.statusCode).toBe(200);
+    expect(newerEditRes.json().data.measurements[0].calculatedQuantity).toBe('140');
+
+    const staleRetryRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/inspections/${inspectionId}/sync`,
+      headers: { authorization: `Bearer ${supToken}` },
+      payload: {
+        expectedVersion: syncedVersion,
+        rooms: [{ clientRefId: 'offline-room-1', name: 'Master Bedroom' }],
+        measurements: [
+          {
+            clientRefId: 'offline-meas-1',
+            roomClientRefId: 'offline-room-1',
+            measurementType: 'AREA',
+            inputUnit: 'ft',
+            length: 12,
+            breadth: 10,
+            capturedOffline: true,
+          },
+        ],
+      },
+    });
+    expect(staleRetryRes.statusCode).toBe(409);
 
     const persistedRes = await app.inject({
       method: 'GET',
@@ -202,6 +253,7 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
     expect(persistedRes.statusCode).toBe(200);
     expect(persistedRes.json().data.rooms).toHaveLength(1);
     expect(persistedRes.json().data.measurements).toHaveLength(1);
+    expect(persistedRes.json().data.measurements[0].calculatedQuantity).toBe('140');
 
     // Stale edit reusing existing clientRefId with modified dimensions must return 409 OFFLINE_SYNC_CONFLICT
     const staleEditRes = await app.inject({

@@ -174,6 +174,9 @@ export function calculateQuotationTotals(params: {
 
     const taxable = Decimal.max(0, item.lineSubAfterLineDisc.minus(shareOfDocDisc));
     const taxRate = new Decimal(item.input.taxRatePercent);
+    if (!taxRate.isFinite() || taxRate.lt(0) || taxRate.gt(100)) {
+      throw new ValidationError('taxRatePercent must be between 0 and 100');
+    }
     const lineTax = taxable.times(taxRate).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const lineTotal = taxable.plus(lineTax);
 

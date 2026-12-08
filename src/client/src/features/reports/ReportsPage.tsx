@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
-import { apiRequest, getAccessToken } from '@/api/client';
+import { apiRequest } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
 
 type ReportType = 'enquiries' | 'appointments' | 'quotations' | 'jobs' | 'finance' | 'workload';
@@ -29,24 +29,18 @@ export function ReportsPage() {
       ),
   });
 
+  const downloadGenRef = useRef<Partial<Record<ReportType, number>>>({});
+
   const downloadCsv = async () => {
     const targetType = reportType;
+    const attemptGen = (downloadGenRef.current[targetType] ?? 0) + 1;
+    downloadGenRef.current[targetType] = attemptGen;
     setDownloadErrors((prev) => ({ ...prev, [targetType]: undefined }));
-    const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1';
-    const token = getAccessToken();
     try {
-      const res = await fetch(`${base}/reports/${targetType}?format=csv`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const text = await apiRequest<string>(`/reports/${targetType}?format=csv`, {
+        responseType: 'text',
       });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => null);
-        setDownloadErrors((prev) => ({
-          ...prev,
-          [targetType]: errJson?.error?.message ?? `Failed to export CSV (status ${res.status})`,
-        }));
-        return;
-      }
-      const text = await res.text();
+      if (downloadGenRef.current[targetType] !== attemptGen) return;
       const blob = new Blob([text], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -54,8 +48,12 @@ export function ReportsPage() {
       a.download = `fieldo-${targetType}-report.csv`;
       a.click();
       URL.revokeObjectURL(url);
-    } catch {
-      setDownloadErrors((prev) => ({ ...prev, [targetType]: 'Unable to download CSV report.' }));
+    } catch (err) {
+      if (downloadGenRef.current[targetType] !== attemptGen) return;
+      setDownloadErrors((prev) => ({
+        ...prev,
+        [targetType]: err instanceof Error ? err.message : 'Unable to download CSV report.',
+      }));
     }
   };
 

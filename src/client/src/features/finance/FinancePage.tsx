@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ExternalLink, IndianRupee, Send } from 'lucide-react';
-import { apiRequest, ApiError, getAccessToken } from '@/api/client';
+import { API_BASE_URL, apiRequest, ApiError, getAccessToken } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
 import { StatusChip } from '@/design-system/components/StatusChip';
 
@@ -140,7 +140,12 @@ export function FinancePage() {
       setErrorMsg(null);
     },
     onError: (err, vars) => {
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+      if (
+        err instanceof ApiError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.code !== 'IDEMPOTENCY_IN_PROGRESS'
+      ) {
         setPendingAttempts((prev) => {
           const next = { ...prev };
           delete next[vars.invoiceId];
@@ -160,7 +165,7 @@ export function FinancePage() {
       setErrorMsg('Popup blocked by browser. Please allow popups to preview or print the invoice.');
       return;
     }
-    const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1';
+    const base = API_BASE_URL;
     const token = getAccessToken();
     try {
       const res = await fetch(`${base}/invoices/${id}/document`, {
@@ -211,13 +216,25 @@ export function FinancePage() {
             if (!payingInvoice) return;
             const nextAttempt = payAttemptId + 1;
             setPayAttemptId(nextAttempt);
+            const prevPending = pendingAttempts[payingInvoice.id];
+            const payloadChanged =
+              prevPending &&
+              (prevPending.amount !== payAmount ||
+                prevPending.method !== payMethod ||
+                prevPending.reference !== payRef);
+            const effectiveKey = payloadChanged
+              ? crypto.randomUUID()
+              : prevPending?.key || payIdempotencyKey || crypto.randomUUID();
+            if (payloadChanged) {
+              setPayIdempotencyKey(effectiveKey);
+            }
             payMut.mutate({
               invoiceId: payingInvoice.id,
               attemptId: nextAttempt,
               amount: payAmount,
               method: payMethod,
               reference: payRef,
-              idempotencyKey: payIdempotencyKey || crypto.randomUUID(),
+              idempotencyKey: effectiveKey,
             });
           }}
           className="snap-card border-2 border-[#DEC6B1] p-5 space-y-4"

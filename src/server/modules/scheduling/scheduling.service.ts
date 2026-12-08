@@ -25,6 +25,15 @@ export async function assertEligibleSupervisor(
  * Acquires a transaction-scoped advisory lock on a supervisor's UUID so concurrent
  * requests cannot double-book the same supervisor.
  */
+export function eligibleSupervisorWhere(tenantId: string): Prisma.TenantUserWhereInput {
+  return {
+    tenantId,
+    isActive: true,
+    role: { code: 'SUPERVISOR' },
+    user: { isActive: true },
+  };
+}
+
 export async function lockSupervisorSchedule(
   tx: Prisma.TransactionClient,
   supervisorTenantUserId: string,
@@ -130,12 +139,7 @@ export async function pickAutoAssignedSupervisor(params: {
   const { tx, tenantId, start, end, bufferMinutes, excludeAppointmentId } = params;
 
   const supervisors = await tx.tenantUser.findMany({
-    where: {
-      tenantId,
-      isActive: true,
-      role: { code: 'SUPERVISOR' },
-      user: { isActive: true },
-    },
+    where: eligibleSupervisorWhere(tenantId),
     include: { user: { select: { fullName: true } } },
     orderBy: { id: 'asc' },
   });
@@ -155,13 +159,23 @@ export async function pickAutoAssignedSupervisor(params: {
   const bufferedStart = new Date(start.getTime() - bufferMinutes * 60_000);
   const bufferedEnd = new Date(end.getTime() + bufferMinutes * 60_000);
 
-  const [overlappingAppts, unavailBlocks, workloadGroups] = await Promise.all([
+  const [overlappingAppts, overlappingJobs, unavailBlocks, workloadGroups] = await Promise.all([
     tx.appointment.findMany({
       where: {
         tenantId,
         assignedSupervisorId: { in: supIds },
         status: { notIn: ['CANCELLED', 'NO_SHOW'] },
         ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+        scheduledStart: { lt: bufferedEnd },
+        scheduledEnd: { gt: bufferedStart },
+      },
+      select: { assignedSupervisorId: true },
+    }),
+    tx.serviceJob.findMany({
+      where: {
+        tenantId,
+        assignedSupervisorId: { in: supIds },
+        status: { notIn: ['CANCELLED', 'COMPLETED'] },
         scheduledStart: { lt: bufferedEnd },
         scheduledEnd: { gt: bufferedStart },
       },
@@ -191,6 +205,9 @@ export async function pickAutoAssignedSupervisor(params: {
   const busyIds = new Set<string>();
   for (const a of overlappingAppts) {
     if (a.assignedSupervisorId) busyIds.add(a.assignedSupervisorId);
+  }
+  for (const j of overlappingJobs) {
+    if (j.assignedSupervisorId) busyIds.add(j.assignedSupervisorId);
   }
   for (const u of unavailBlocks) {
     busyIds.add(u.tenantUserId);

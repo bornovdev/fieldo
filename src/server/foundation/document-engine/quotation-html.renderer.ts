@@ -39,6 +39,7 @@ export interface QuotationDocumentModel {
     quantity: string;
     unit: string;
     unitRate: string;
+    lineDiscountAmount?: string;
     taxRatePercent: string;
     lineTotalAmount: string;
   }>;
@@ -55,7 +56,10 @@ export function renderQuotationHtml(doc: QuotationDocumentModel): string {
           ${l.customerSpecification ? `<div class="muted">${escapeHtml(l.customerSpecification)}</div>` : ''}
         </td>
         <td class="num">${escapeHtml(l.quantity)} ${escapeHtml(l.unit)}</td>
-        <td class="num">${escapeHtml(doc.currency)} ${escapeHtml(l.unitRate)}</td>
+        <td class="num">
+          ${escapeHtml(doc.currency)} ${escapeHtml(l.unitRate)}
+          ${l.lineDiscountAmount && Number(l.lineDiscountAmount) > 0 ? `<div class="muted">Line discount: -${escapeHtml(doc.currency)} ${escapeHtml(l.lineDiscountAmount)}</div>` : ''}
+        </td>
         <td class="num">${escapeHtml(l.taxRatePercent)}%</td>
         <td class="num"><strong>${escapeHtml(doc.currency)} ${escapeHtml(l.lineTotalAmount)}</strong></td>
       </tr>`,

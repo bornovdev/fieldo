@@ -129,7 +129,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const promise = (async () => {
       let logoutFailedMessage: string | null = null;
       try {
-        await apiRequest('/auth/logout', { method: 'POST', skipAuthRetry: true });
+        await Promise.race([
+          apiRequest('/auth/logout', { method: 'POST', skipAuthRetry: true }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Server sign-out timed out')), 5000),
+          ),
+        ]);
       } catch (err) {
         logoutFailedMessage =
           err instanceof Error

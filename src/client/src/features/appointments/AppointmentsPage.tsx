@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Clock, MapPin, Play, Plus, RefreshCw, UserCheck, XCircle } from 'lucide-react';
-import { apiRequest, ApiError } from '@/api/client';
+import { apiRequest, apiRequestWithMeta, ApiError } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
 import { StatusChip } from '@/design-system/components/StatusChip';
 
@@ -64,9 +64,14 @@ export function AppointmentsPage() {
   const [rescheduleReason, setRescheduleReason] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const apptsQuery = useQuery({
+  const apptsQuery = useInfiniteQuery({
     queryKey: ['appointments'],
-    queryFn: () => apiRequest<AppointmentRow[]>('/appointments'),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      apiRequestWithMeta<AppointmentRow[]>(
+        pageParam ? `/appointments?limit=50&cursor=${encodeURIComponent(pageParam)}` : '/appointments?limit=50',
+      ),
+    getNextPageParam: (lastPage) => (lastPage.meta?.hasMore ? lastPage.meta.nextCursor ?? undefined : undefined),
   });
 
   const availQuery = useQuery({
@@ -90,7 +95,9 @@ export function AppointmentsPage() {
 
   const activeCustomer =
     (customersQuery.data ?? []).find((c) => c.id === customerId) ?? customersQuery.data?.[0] ?? null;
-  const activeSiteId = siteId || activeCustomer?.sites?.[0]?.id || '';
+  const activeSiteId = (activeCustomer?.sites ?? []).some((s) => s.id === siteId)
+    ? siteId
+    : activeCustomer?.sites?.[0]?.id || '';
 
   const createMut = useMutation({
     mutationFn: () => {
@@ -133,10 +140,33 @@ export function AppointmentsPage() {
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Could not open inspection'),
   });
 
+  const dispatchTz = activeTenant?.timezone || 'Asia/Kolkata';
+
   const toLocalInput = (iso: string) => {
-    const d = new Date(iso);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: dispatchTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(iso));
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return `${get('year')}-${get('month')}-${get('day')}T${hour}:${get('minute')}`;
+  };
+
+  const fromLocalInput = (wallTime: string) => {
+    const [datePart, timePart] = wallTime.split('T');
+    const [y, m, d] = (datePart ?? '').split('-').map(Number);
+    const [hh, mm] = (timePart ?? '').split(':').map(Number);
+    const utcGuess = Date.UTC(y!, (m ?? 1) - 1, d!, hh ?? 0, mm ?? 0, 0);
+    const tzWallAtGuess = toLocalInput(new Date(utcGuess).toISOString());
+    const [gy, gm, gd] = tzWallAtGuess.slice(0, 10).split('-').map(Number);
+    const [gh, gmin] = tzWallAtGuess.slice(11, 16).split(':').map(Number);
+    const offsetMs = Date.UTC(gy!, (gm ?? 1) - 1, gd!, gh ?? 0, gmin ?? 0, 0) - utcGuess;
+    return new Date(utcGuess - offsetMs).toISOString();
   };
 
   const rescheduleMut = useMutation({
@@ -145,11 +175,11 @@ export function AppointmentsPage() {
       const startIso =
         rescheduleStart === toLocalInput(target.scheduledStart)
           ? target.scheduledStart
-          : new Date(rescheduleStart).toISOString();
+          : fromLocalInput(rescheduleStart);
       const endIso =
         rescheduleEnd === toLocalInput(target.scheduledEnd)
           ? target.scheduledEnd
-          : new Date(rescheduleEnd).toISOString();
+          : fromLocalInput(rescheduleEnd);
       return apiRequest(`/appointments/${target.id}/reschedule`, {
         method: 'POST',
         body: {
@@ -182,7 +212,7 @@ export function AppointmentsPage() {
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to cancel appointment'),
   });
 
-  const appointments = apptsQuery.data ?? [];
+  const appointments = (apptsQuery.data?.pages ?? []).flatMap((p) => p.data);
 
   // Group by supervisor ID for Lane View (preserving fullName as label)
   const supervisorLanes = Array.from(
@@ -604,6 +634,18 @@ export function AppointmentsPage() {
               No appointments scheduled yet.
             </div>
           )}
+        </div>
+      )}
+      {apptsQuery.hasNextPage && (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            disabled={apptsQuery.isFetchingNextPage}
+            onClick={() => void apptsQuery.fetchNextPage()}
+            className="rounded-xl border border-[#DEC6B1] bg-[#FAF4EE] px-4 py-2 text-xs font-semibold text-[#6D4123] hover:bg-[#F5EBE1] disabled:opacity-50"
+          >
+            {apptsQuery.isFetchingNextPage ? 'Loading more...' : 'Load More Appointments'}
+          </button>
         </div>
       )}
     </div>

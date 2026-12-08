@@ -122,6 +122,16 @@ export async function buildApp(): Promise<FastifyInstance> {
         schema: normalized as typeof transformed.schema,
       };
     },
+    transformObject: (documentObject) => {
+      if ('openapiObject' in documentObject) {
+        const refreshOp = documentObject.openapiObject.paths?.['/api/v1/auth/refresh']?.post;
+        if (refreshOp?.requestBody && 'required' in refreshOp.requestBody) {
+          refreshOp.requestBody.required = false;
+        }
+        return documentObject.openapiObject;
+      }
+      return documentObject.swaggerObject;
+    },
   });
 
   await app.register(swaggerUi, {

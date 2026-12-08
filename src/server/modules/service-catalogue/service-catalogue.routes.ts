@@ -58,7 +58,7 @@ export async function registerServiceCatalogueRoutes(app: FastifyInstance): Prom
         body: z.object({
           name: z.string().trim().min(2).max(120),
           description: z.string().max(400).optional(),
-          sortOrder: z.number().int().default(0),
+          sortOrder: z.number().int().min(-2147483648).max(2147483647).default(0),
         }),
       },
     },
@@ -378,7 +378,7 @@ export async function registerServiceCatalogueRoutes(app: FastifyInstance): Prom
         body: z.object({
           name: z.string().trim().min(2).max(120),
           unit: z.string().min(1).max(24),
-          unitCost: z.string().regex(/^\d+(\.\d{1,2})?$/).default('0.00'),
+          unitCost: z.string().regex(/^\d{1,10}(\.\d{1,2})?$/).default('0.00'),
           notes: z.string().max(400).optional(),
         }),
       },

@@ -21,7 +21,8 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1';
+export const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api/v1' : 'http://localhost:4000/api/v1');
 
 let accessTokenMemory: string | null = null;
 let authGeneration = 0;
@@ -117,15 +118,18 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
-export async function apiRequest<T>(
-  path: string,
-  options: {
-    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-    body?: unknown;
-    idempotencyKey?: string;
-    skipAuthRetry?: boolean;
-  } = {},
-): Promise<T> {
+export interface ApiRequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  idempotencyKey?: string;
+  skipAuthRetry?: boolean;
+  responseType?: 'json' | 'text';
+}
+
+export async function apiRequestWithMeta<
+  T,
+  M = { requestId?: string; nextCursor?: string | null; hasMore?: boolean },
+>(path: string, options: ApiRequestOptions = {}): Promise<{ data: T; meta: M }> {
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = {};
   if (options.body !== undefined) {
@@ -177,6 +181,19 @@ export async function apiRequest<T>(
     }
   }
 
+  if (options.responseType === 'text') {
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      const errPayload: ApiErrorPayload = errJson?.error ?? {
+        code: 'HTTP_ERROR',
+        message: `Request failed with status ${res.status}`,
+      };
+      throw new ApiError(res.status, errPayload);
+    }
+    const text = await res.text();
+    return { data: text as unknown as T, meta: {} as M };
+  }
+
   const payload = await res.json().catch(() => null);
   if (!res.ok) {
     const errPayload: ApiErrorPayload = payload?.error ?? {
@@ -186,5 +203,10 @@ export async function apiRequest<T>(
     throw new ApiError(res.status, errPayload);
   }
 
-  return payload.data as T;
+  return { data: payload.data as T, meta: (payload.meta ?? {}) as M };
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const res = await apiRequestWithMeta<T>(path, options);
+  return res.data;
 }

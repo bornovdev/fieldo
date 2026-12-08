@@ -11,7 +11,7 @@ const envSchema = z.object({
   JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().positive().default(900),
   JWT_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(2592000),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
-  COOKIE_SECURE: z.string().optional(),
+  COOKIE_SECURE: z.enum(['true', 'false']).optional(),
   WHATSAPP_GATEWAY_MODE: z.enum(['placeholder', 'external']).default('placeholder'),
   WHATSAPP_API_BASE_URL: z.string().optional(),
   WHATSAPP_API_SECRET: z.string().optional(),

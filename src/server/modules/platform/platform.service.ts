@@ -141,24 +141,17 @@ export async function queryTenantPeriodUsage(
 
   if (existingTables.has('appointments')) {
     const billableStatuses = config?.billableAppointmentStatuses ?? ['COMPLETED'];
-    const totalRes = await tx.$queryRaw<Array<{ cnt: bigint }>>`
-      SELECT COUNT(*)::bigint AS cnt
+    const apptRes = await tx.$queryRaw<Array<{ total_cnt: bigint; billable_cnt: bigint }>>`
+      SELECT
+        COUNT(*)::bigint AS total_cnt,
+        COUNT(*) FILTER (WHERE status::text = ANY(${billableStatuses}::text[]))::bigint AS billable_cnt
       FROM appointments
       WHERE tenant_id = ${tenantId}::uuid
         AND scheduled_start >= ${periodStart}
         AND scheduled_start < ${periodEnd}
     `;
-    appointmentsCount = Number(totalRes[0]?.cnt ?? 0n);
-
-    const billableRes = await tx.$queryRaw<Array<{ cnt: bigint }>>`
-      SELECT COUNT(*)::bigint AS cnt
-      FROM appointments
-      WHERE tenant_id = ${tenantId}::uuid
-        AND status::text = ANY(${billableStatuses}::text[])
-        AND scheduled_start >= ${periodStart}
-        AND scheduled_start < ${periodEnd}
-    `;
-    billableAppointmentsCount = Number(billableRes[0]?.cnt ?? 0n);
+    appointmentsCount = Number(apptRes[0]?.total_cnt ?? 0n);
+    billableAppointmentsCount = Number(apptRes[0]?.billable_cnt ?? 0n);
   }
 
   if (existingTables.has('invoices')) {
@@ -409,6 +402,7 @@ export async function createPlatformTenant(params: {
     if (ownerUser && !ownerUser.isActive) {
       throw new ConflictError('Owner account exists but is deactivated', 'OWNER_USER_INACTIVE');
     }
+    const reusedOwner = Boolean(ownerUser);
     if (!ownerUser) {
       ownerUser = await tx.user.create({
         data: {
@@ -437,13 +431,19 @@ export async function createPlatformTenant(params: {
         action: 'PLATFORM_TENANT_CREATED',
         resourceType: 'tenant',
         resourceId: tenant.id,
-        metadata: { slug: tenant.slug, ownerEmail: normalizedEmail },
+        metadata: { slug: tenant.slug, ownerEmail: normalizedEmail, reusedOwner },
         ipAddress: params.ipAddress,
       },
       tx,
     );
 
-    return tenant;
+    return {
+      ...tenant,
+      ownerAccountStatus: reusedOwner ? ('EXISTING_ACCOUNT_REUSED' as const) : ('CREATED' as const),
+      ownerAccountMessage: reusedOwner
+        ? 'Existing active user account reused as tenant owner; sign in with existing credentials.'
+        : 'New tenant owner account created with the provided initial password.',
+    };
   });
 }
 

@@ -116,9 +116,17 @@ export function SettingsPage() {
     supervisorCanRecordPayment: false,
   });
 
+  const [baselineSettings, setBaselineSettings] = useState<TenantProfileResponse['settings'] | null>(null);
+
+  useEffect(() => {
+    setIsFormDirty(false);
+    setBaselineSettings(null);
+  }, [activeTenant?.id]);
+
   useEffect(() => {
     const s = profileQuery.data?.settings;
     if (s && !isFormDirty) {
+      setBaselineSettings(s);
       setForm({
         businessDisplayName: s.businessDisplayName,
         supportPhone: s.supportPhone ?? '',
@@ -160,7 +168,7 @@ export function SettingsPage() {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!profileQuery.isSuccess || updateMutation.isPending) return;
-    const prev = profileQuery.data?.settings;
+    const prev = baselineSettings;
     const payload: Record<string, unknown> = {};
     if (!prev || form.businessDisplayName !== prev.businessDisplayName) {
       payload.businessDisplayName = form.businessDisplayName;

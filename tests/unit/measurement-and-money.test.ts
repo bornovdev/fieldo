@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 import { computeBuiltInMeasurement, convertArea, convertLinear, convertVolume } from '../../src/server/shared-domain/units/units.js';
 import { addMoney, calculatePercent, multiplyMoney, roundMoney } from '../../src/server/shared-domain/money/money.js';
+import { calculateQuotationTotals } from '../../src/server/modules/pricing/pricing.engine.js';
 import { computePlatformBillingPreview } from '../../src/server/modules/platform/platform.service.js';
 
 describe('Built-in Measurement Engine & Unit Conversions', () => {
@@ -36,6 +37,24 @@ describe('Decimal-Safe Money & Platform Billing Calculations', () => {
     expect(multiplyMoney('19.99', '3')).toBe('59.97');
     expect(calculatePercent('24500.00', '2.50')).toBe('612.50');
     expect(roundMoney('100.005')).toBe('100.01');
+  });
+
+  it('allocates document discount across 0.01 lines via Hamilton method without over-discounting', () => {
+    const totals = calculateQuotationTotals({
+      lines: [
+        { sortOrder: 1, serviceName: 'Line 1', quantity: '1', unit: 'unit', catalogUnitRate: '0.01', unitRate: '0.01', taxRatePercent: '0' },
+        { sortOrder: 2, serviceName: 'Line 2', quantity: '1', unit: 'unit', catalogUnitRate: '0.01', unitRate: '0.01', taxRatePercent: '0' },
+        { sortOrder: 3, serviceName: 'Line 3', quantity: '1', unit: 'unit', catalogUnitRate: '0.01', unitRate: '0.01', taxRatePercent: '100' },
+      ],
+      documentDiscountPercent: '50',
+      isSupervisor: false,
+      canApproveExceptions: true,
+      supervisorCanEditRates: false,
+      supervisorMaxDiscountPct: '0',
+    });
+    expect(totals.discountAmount).toBe('0.02');
+    expect(totals.taxAmount).toBe('0.01');
+    expect(totals.totalAmount).toBe('0.02');
   });
 
   it('computes COMBINED per-appointment + invoice percentage platform invoice preview', () => {

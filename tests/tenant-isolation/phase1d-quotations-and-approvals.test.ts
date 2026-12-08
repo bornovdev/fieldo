@@ -4,7 +4,7 @@ import { buildApp } from '../../src/server/app/app.js';
 import { prisma } from '../../src/server/foundation/database/prisma.js';
 
 describe('Phase 1D Pricing Engine, Immutable Quotations & Version-Locked Approvals', () => {
-  let app: FastifyInstance;
+  let app: FastifyInstance | undefined;
   let ownerToken: string;
   let supToken: string;
   let tenantId: string;
@@ -95,17 +95,22 @@ describe('Phase 1D Pricing Engine, Immutable Quotations & Version-Locked Approva
   });
 
   afterAll(async () => {
-    for (const id of createdQuotationIds) {
-      await prisma.quotation.delete({ where: { id } }).catch(() => undefined);
+    try {
+      for (const id of createdQuotationIds) {
+        await prisma.quotation.delete({ where: { id } }).catch(() => undefined);
+      }
+      if (inspectionId) {
+        await prisma.inspection.delete({ where: { id: inspectionId } }).catch(() => undefined);
+      }
+      if (tempAppointmentId) {
+        await prisma.appointment.delete({ where: { id: tempAppointmentId } }).catch(() => undefined);
+      }
+      if (app) {
+        await app.close();
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-    if (inspectionId) {
-      await prisma.inspection.delete({ where: { id: inspectionId } }).catch(() => undefined);
-    }
-    if (tempAppointmentId) {
-      await prisma.appointment.delete({ where: { id: tempAppointmentId } }).catch(() => undefined);
-    }
-    await app.close();
-    await prisma.$disconnect();
   });
 
   it('creates quote from inspection, locks v1 on send, rejects superseded v1 approval after v2 send', async () => {
@@ -151,6 +156,7 @@ describe('Phase 1D Pricing Engine, Immutable Quotations & Version-Locked Approva
     });
     expect(revRes.statusCode).toBe(201);
     expect(revRes.json().data.versionNumber).toBe(2);
+    const v2VersionId = revRes.json().data.id as string;
 
     const sendV2 = await app.inject({
       method: 'POST',
@@ -191,6 +197,7 @@ describe('Phase 1D Pricing Engine, Immutable Quotations & Version-Locked Approva
     expect(readBack.statusCode).toBe(200);
     const savedDecision = readBack.json().data.decisions?.[0];
     expect(savedDecision?.decision).toBe('CUSTOMER_APPROVED');
+    expect(savedDecision?.quotationVersionId).toBe(v2VersionId);
     expect(savedDecision?.comments).toBe('Morning preferred');
     expect(savedDecision?.preferredServiceDate).toBe(expectedPreferredDate);
   });

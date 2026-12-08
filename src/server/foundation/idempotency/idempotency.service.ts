@@ -29,7 +29,7 @@ export async function executeIdempotent<T>(params: {
       };
     }
 
-    const claimExpiry = new Date(Date.now() + 60_000);
+    const claimExpiry = new Date(Date.now() + 5 * 60_000);
     let claimed = false;
     try {
       if (existing && existing.expiresAt <= now) {
@@ -73,7 +73,7 @@ export async function executeIdempotent<T>(params: {
 
     const expiresAt = new Date(Date.now() + (params.ttlSeconds ?? 86400) * 1000);
     const finalized = await prisma.idempotencyRecord.updateMany({
-      where: { scopeKey: params.scopeKey, statusCode: 0, expiresAt: claimExpiry },
+      where: { scopeKey: params.scopeKey, statusCode: 0 },
       data: {
         statusCode: result.statusCode,
         responseJson: result.body as Prisma.InputJsonValue,
@@ -81,6 +81,10 @@ export async function executeIdempotent<T>(params: {
       },
     });
     if (finalized.count === 0) {
+      const winner = await prisma.idempotencyRecord.findUnique({ where: { scopeKey: params.scopeKey } });
+      if (winner && winner.statusCode > 0) {
+        return { statusCode: winner.statusCode, body: winner.responseJson as T, replayed: true };
+      }
       throw new ConflictError(
         'Idempotency claim expired before completion and was superseded by another worker',
         'IDEMPOTENCY_CLAIM_EXPIRED',

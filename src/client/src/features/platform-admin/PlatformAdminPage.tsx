@@ -75,7 +75,7 @@ export function PlatformAdminPage() {
   const [showNewTenant, setShowNewTenant] = useState(false);
   const [newTenant, setNewTenant] = useState(INITIAL_NEW_TENANT);
   const [pendingPayByInvoice, setPendingPayByInvoice] = useState<
-    Record<string, { key: string; method: string; paidAt: string }>
+    Record<string, { key: string; amount: string; method: string; paidAt: string }>
   >({});
 
   // Billing Config modal state
@@ -113,6 +113,7 @@ export function PlatformAdminPage() {
       !Number.isNaN(parsedTo.getTime()) &&
       parsedFrom < parsedTo,
   );
+  const isPeriodClosed = Boolean(isPeriodValid && parsedTo && parsedTo <= new Date());
 
   const usageQuery = useQuery({
     queryKey: ['platform-usage', periodFrom, periodTo],
@@ -148,13 +149,19 @@ export function PlatformAdminPage() {
   });
 
   const createTenantMut = useMutation({
-    mutationFn: (body: typeof newTenant) => apiRequest('/platform/tenants', { method: 'POST', body }),
-    onSuccess: () => {
+    mutationFn: (body: typeof newTenant) =>
+      apiRequest<{ ownerAccountStatus?: string; ownerAccountMessage?: string }>('/platform/tenants', {
+        method: 'POST',
+        body,
+      }).then((res) => ({ res, submitted: body })),
+    onSuccess: ({ res, submitted }) => {
       void qc.invalidateQueries({ queryKey: ['platform-usage'] });
       void qc.invalidateQueries({ queryKey: ['platform-tenants'] });
-      setShowNewTenant(false);
-      setNewTenant(INITIAL_NEW_TENANT);
-      setNotice('Tenant onboarded successfully.');
+      if (JSON.stringify(newTenant) === JSON.stringify(submitted)) {
+        setShowNewTenant(false);
+        setNewTenant(INITIAL_NEW_TENANT);
+      }
+      setNotice(res?.ownerAccountMessage ?? 'Tenant onboarded successfully.');
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Failed to create tenant'),
@@ -215,18 +222,16 @@ export function PlatformAdminPage() {
   });
 
   const payInvoiceMut = useMutation({
-    mutationFn: (params: { inv: PlatformInvoiceRow; key: string; method: string; paidAt: string }) => {
-      const remaining = (Number(params.inv.totalAmount) - Number(params.inv.paidAmount)).toFixed(2);
-      return apiRequest(`/platform/invoices/${params.inv.id}/payments`, {
+    mutationFn: (params: { inv: PlatformInvoiceRow; key: string; amount: string; method: string; paidAt: string }) =>
+      apiRequest(`/platform/invoices/${params.inv.id}/payments`, {
         method: 'POST',
         idempotencyKey: params.key,
         body: {
-          amount: remaining,
+          amount: params.amount,
           method: params.method,
           paidAt: params.paidAt,
         },
-      });
-    },
+      }),
     onSuccess: (_res, vars) => {
       setPendingPayByInvoice((prev) => {
         const next = { ...prev };
@@ -631,11 +636,12 @@ export function PlatformAdminPage() {
                         type="button"
                         onClick={() => generateInvoiceMut.mutate(row.tenantId)}
                         disabled={
-                          !isPeriodValid ||
+                          !isPeriodClosed ||
                           !row.billingConfig ||
                           row.billingConfig.billingMode === 'NONE' ||
                           generateInvoiceMut.isPending
                         }
+                        title={!isPeriodClosed && isPeriodValid ? 'Billing is only allowed for closed periods' : undefined}
                         className="inline-flex items-center gap-1 rounded-lg bg-[#F5EBE1] px-2.5 py-1 text-xs font-semibold text-[#6D4123] hover:bg-[#E6D3C1] disabled:opacity-40"
                       >
                         <FilePlus2 className="h-3.5 w-3.5" />
@@ -770,13 +776,19 @@ export function PlatformAdminPage() {
                           disabled={payInvoiceMut.isPending}
                           onClick={() => {
                             const existing = pendingPayByInvoice[inv.id];
-                            const attempt = existing ?? {
-                              key: crypto.randomUUID(),
-                              method: window.prompt('Payment method (e.g. BANK_TRANSFER, UPI):', 'BANK_TRANSFER')?.trim() || 'BANK_TRANSFER',
-                              paidAt: new Date().toISOString(),
-                            };
-                            if (!existing) {
-                              setPendingPayByInvoice((prev) => ({ ...prev, [inv.id]: attempt }));
+                            let attempt = existing;
+                            if (!attempt) {
+                              const promptResult = window.prompt('Payment method (e.g. BANK_TRANSFER, UPI):', 'BANK_TRANSFER');
+                              if (promptResult === null) return;
+                              const method = promptResult.trim() || 'BANK_TRANSFER';
+                              const remaining = (Number(inv.totalAmount) - Number(inv.paidAmount)).toFixed(2);
+                              attempt = {
+                                key: crypto.randomUUID(),
+                                amount: remaining,
+                                method,
+                                paidAt: new Date().toISOString(),
+                              };
+                              setPendingPayByInvoice((prev) => ({ ...prev, [inv.id]: attempt! }));
                             }
                             payInvoiceMut.mutate({ inv, ...attempt });
                           }}

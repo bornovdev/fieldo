@@ -16,12 +16,14 @@ async function assertMediaParentAccess(
   principal: RequestPrincipal,
   entityType: string,
   entityId: string,
+  mode: 'read' | 'write',
 ): Promise<void> {
   const tenantId = principal.tenantId!;
   if (entityType === 'INSPECTION') {
     const insp = await tx.inspection.findFirst({ where: { id: entityId, tenantId } });
     if (!insp) throw new NotFoundError('Inspection not found');
-    if (hasPermission(principal, 'inspections.read_all')) return;
+    if (mode === 'read' && hasPermission(principal, 'inspections.read_all')) return;
+    if (mode === 'write' && hasPermission(principal, 'inspections.approve')) return;
     if (hasPermission(principal, 'inspections.capture_assigned')) {
       const self = await tx.tenantUser.findUnique({ where: { tenantId_userId: { tenantId, userId: principal.userId } } });
       if (self && insp.inspectorTenantUserId === self.id) return;
@@ -32,7 +34,8 @@ async function assertMediaParentAccess(
   if (entityType === 'JOB') {
     const job = await tx.serviceJob.findFirst({ where: { id: entityId, tenantId } });
     if (!job) throw new NotFoundError('Service job not found');
-    if (hasPermission(principal, 'jobs.read_all')) return;
+    if (mode === 'read' && hasPermission(principal, 'jobs.read_all')) return;
+    if (mode === 'write' && hasPermission(principal, 'jobs.manage')) return;
     if (hasPermission(principal, 'jobs.execute_assigned')) {
       const self = await tx.tenantUser.findUnique({ where: { tenantId_userId: { tenantId, userId: principal.userId } } });
       if (self && job.assignedSupervisorId === self.id) return;
@@ -41,7 +44,11 @@ async function assertMediaParentAccess(
   }
 
   if (entityType === 'PAYMENT_PROOF') {
-    if (!hasPermission(principal, 'invoices.read_all') && !hasPermission(principal, 'payments.record')) {
+    const allowed =
+      mode === 'read'
+        ? hasPermission(principal, 'invoices.read_all') || hasPermission(principal, 'payments.record')
+        : hasPermission(principal, 'payments.record');
+    if (!allowed) {
       throw new ForbiddenError('Insufficient permission for payment proof media');
     }
     const pay = await tx.payment.findFirst({ where: { id: entityId, tenantId }, select: { id: true } });
@@ -81,7 +88,7 @@ export async function registerMediaRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { objectKey, presign, asset } = await withTenantDb(principal.tenantId, async (tx) => {
-        await assertMediaParentAccess(tx, principal, request.body.entityType, request.body.entityId);
+        await assertMediaParentAccess(tx, principal, request.body.entityType, request.body.entityId, 'write');
         if (request.body.roomId) {
           if (request.body.entityType !== 'INSPECTION') {
             throw new ValidationError('roomId is only valid for INSPECTION media');
@@ -148,7 +155,7 @@ export async function registerMediaRoutes(app: FastifyInstance): Promise<void> {
           where: { id: request.params.mediaId, tenantId: principal.tenantId! },
         });
         if (!existing) throw new NotFoundError('Media asset not found');
-        await assertMediaParentAccess(tx, principal, existing.entityType, existing.entityId);
+        await assertMediaParentAccess(tx, principal, existing.entityType, existing.entityId, 'write');
 
         const downloadCheck = await storage.createDownloadUrl(existing.objectKey);
         if (downloadCheck.mode === 'OBJECT_STORAGE_NOT_CONFIGURED') {
@@ -188,7 +195,7 @@ export async function registerMediaRoutes(app: FastifyInstance): Promise<void> {
           where: { id: request.params.mediaId, tenantId: principal.tenantId! },
         });
         if (!found) throw new NotFoundError('Media asset not found');
-        await assertMediaParentAccess(tx, principal, found.entityType, found.entityId);
+        await assertMediaParentAccess(tx, principal, found.entityType, found.entityId, 'read');
         return found;
       });
 

@@ -368,6 +368,7 @@ export async function requestPasswordReset(email: string) {
     const rawToken = generateOpaqueToken(32);
     const tokenHash = hashOpaqueToken(rawToken);
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+    const resetPath = `/reset-password?token=${encodeURIComponent(rawToken)}`;
 
     await tx.passwordResetToken.create({
       data: {
@@ -376,6 +377,27 @@ export async function requestPasswordReset(email: string) {
         expiresAt,
       },
     });
+
+    const membership = await tx.tenantUser.findFirst({
+      where: { userId: user.id, isActive: true },
+      orderBy: { createdAt: 'asc' },
+      select: { tenantId: true },
+    });
+    if (membership && user.phone) {
+      await tx.notificationOutbox.create({
+        data: {
+          tenantId: membership.tenantId,
+          channel: 'WHATSAPP',
+          eventType: 'PASSWORD_RESET_REQUESTED',
+          payloadJson: {
+            recipientPhoneE164: user.phone,
+            resetPath,
+            expiresAt: expiresAt.toISOString(),
+          },
+          status: 'PENDING_PROVIDER_INTEGRATION',
+        },
+      });
+    }
 
     await recordAudit(
       {

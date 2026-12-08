@@ -182,6 +182,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Sidebar */}
       <aside
         ref={drawerRef}
+        role={!isDesktop && mobileMenuOpen ? 'dialog' : undefined}
+        aria-modal={!isDesktop && mobileMenuOpen ? true : undefined}
+        aria-label={!isDesktop && mobileMenuOpen ? 'Navigation menu' : undefined}
         aria-hidden={!isDesktop && !mobileMenuOpen}
         inert={!isDesktop && !mobileMenuOpen}
         className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-[#EEF0F4] bg-white transition-transform duration-200 lg:translate-x-0 ${
@@ -269,7 +272,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Content */}
-      <div className="lg:pl-64">
+      <div className="lg:pl-64" inert={mobileMenuOpen && !isDesktop ? true : undefined}>
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-[#EEF0F4] bg-white/90 px-4 backdrop-blur-md sm:px-8">
           <div className="flex items-center gap-3">
             <button

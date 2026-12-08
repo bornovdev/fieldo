@@ -47,7 +47,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
                 deliveryStatus: true,
                 createdAt: true,
               },
-              orderBy: { createdAt: 'desc' },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
               take: 1,
             },
           },

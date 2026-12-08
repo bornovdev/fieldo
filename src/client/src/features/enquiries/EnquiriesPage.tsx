@@ -102,6 +102,9 @@ export function EnquiriesPage() {
   })();
   const activeNewCustomer =
     availableCustomers.find((c) => c.id === newEnq.customerId) ?? availableCustomers[0] ?? null;
+  const activeNewSiteId = (activeNewCustomer?.sites ?? []).some((s) => s.id === newEnq.siteId)
+    ? newEnq.siteId
+    : '';
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -109,7 +112,7 @@ export function EnquiriesPage() {
         method: 'POST',
         body: {
           customerId: activeNewCustomer?.id,
-          siteId: newEnq.siteId || undefined,
+          siteId: activeNewSiteId || undefined,
           source: newEnq.source,
           requestedServiceSummary: newEnq.requestedServiceSummary,
           notes: newEnq.notes || undefined,
@@ -145,7 +148,7 @@ export function EnquiriesPage() {
       apiRequest(`/enquiries/${activeEnquiryId}/request-inspection`, { method: 'POST' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['enquiries'] });
-      void qc.invalidateQueries({ queryKey: ['enquiry', activeEnquiryId] });
+      void qc.invalidateQueries({ queryKey: ['enquiry', activeTenant?.id, activeEnquiryId] });
       setNotice('Enquiry transitioned to INSPECTION_REQUIRED.');
       setErrorMsg(null);
     },
@@ -160,7 +163,7 @@ export function EnquiriesPage() {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['enquiries'] });
-      void qc.invalidateQueries({ queryKey: ['enquiry', activeEnquiryId] });
+      void qc.invalidateQueries({ queryKey: ['enquiry', activeTenant?.id, activeEnquiryId] });
       setErrorMsg(null);
     },
     onError: (err) => setErrorMsg(err instanceof ApiError ? err.message : 'Unable to close enquiry as lost'),
@@ -363,29 +366,38 @@ export function EnquiriesPage() {
                   <p className="mt-1 text-sm text-[#4B5563]">{detail.requestedServiceSummary}</p>
                 </div>
 
-                {canWrite && (detail.status === 'NEW' || detail.status === 'IN_PROGRESS' || detail.status === 'AWAITING_CUSTOMER') && (
+                {canWrite && (
                   <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => requestInspectionMut.mutate()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#83502D] px-3 py-2 text-xs font-semibold text-white hover:bg-[#6D4123]"
-                    >
-                      <CalendarPlus className="h-3.5 w-3.5" />
-                      <span>Request Inspection</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const reason = window.prompt('Enter reason for closing as lost (min 3 chars):');
-                        if (!reason || reason.trim().length < 3) return;
-                        closeLostMut.mutate(reason.trim());
-                      }}
-                      disabled={closeLostMut.isPending}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#4B5563] disabled:opacity-60"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      <span>Close Lost</span>
-                    </button>
+                    {(detail.status === 'NEW' ||
+                      detail.status === 'IN_PROGRESS' ||
+                      detail.status === 'AWAITING_CUSTOMER') && (
+                      <button
+                        type="button"
+                        onClick={() => requestInspectionMut.mutate()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#83502D] px-3 py-2 text-xs font-semibold text-white hover:bg-[#6D4123]"
+                      >
+                        <CalendarPlus className="h-3.5 w-3.5" />
+                        <span>Request Inspection</span>
+                      </button>
+                    )}
+                    {(detail.status === 'NEW' ||
+                      detail.status === 'IN_PROGRESS' ||
+                      detail.status === 'AWAITING_CUSTOMER' ||
+                      detail.status === 'INSPECTION_REQUIRED') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const reason = window.prompt('Enter reason for closing as lost (min 3 chars):');
+                          if (!reason || reason.trim().length < 3) return;
+                          closeLostMut.mutate(reason.trim());
+                        }}
+                        disabled={closeLostMut.isPending}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs font-semibold text-[#4B5563] disabled:opacity-60"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        <span>Close Lost</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

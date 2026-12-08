@@ -122,7 +122,10 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${principal.tenantId!}:booking_number`}))`;
         const count = await tx.serviceBooking.count({ where: { tenantId: principal.tenantId! } });
         const bookingNumber = `BKG-${String(count + 1).padStart(4, '0')}`;
-        const approvedVersion = quote.versions.find((v) => v.status === 'CUSTOMER_APPROVED') ?? quote.versions[0];
+        const approvedVersion = quote.versions.find((v) => v.status === 'CUSTOMER_APPROVED');
+        if (!approvedVersion) {
+          throw new ConflictError('No customer-approved quotation version found');
+        }
 
         try {
           return await tx.serviceBooking.create({
@@ -736,7 +739,13 @@ export async function registerServiceJobRoutes(app: FastifyInstance): Promise<vo
         const needsPhoto = job.checklistResults.some((c) => c.requiresPhoto && (c.isRequired || c.isCompleted));
         if (needsPhoto) {
           const mediaCount = await tx.mediaAsset.count({
-            where: { tenantId: principal.tenantId!, entityType: 'JOB', entityId: job.id },
+            where: {
+              tenantId: principal.tenantId!,
+              entityType: 'JOB',
+              entityId: job.id,
+              uploadStatus: 'CONFIRMED',
+              mimeType: { startsWith: 'image/' },
+            },
           });
           if (mediaCount === 0) {
             throw new ValidationError('At least one job photo is required for checklist items that require photo evidence');

@@ -8,6 +8,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { withTenantDb } from '../../foundation/tenancy/tenant-context.js';
 import {
   assertOrOverrideSupervisorAvailability,
+  eligibleSupervisorWhere,
   findSupervisorConflicts,
   lockSupervisorSchedule,
   pickAutoAssignedSupervisor,
@@ -22,10 +23,7 @@ async function assertEligibleSupervisor(
   const sup = await tx.tenantUser.findFirst({
     where: {
       id: supervisorId,
-      tenantId,
-      isActive: true,
-      role: { code: 'SUPERVISOR' },
-      user: { isActive: true },
+      ...eligibleSupervisorWhere(tenantId),
     },
   });
   if (!sup) {

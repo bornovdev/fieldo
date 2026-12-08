@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Copy, Plus, Ruler, Send } from 'lucide-react';
-import { apiRequest, ApiError } from '@/api/client';
+import { apiRequest, apiRequestWithMeta, ApiError } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
 import { StatusChip } from '@/design-system/components/StatusChip';
 
@@ -66,12 +66,18 @@ export function InspectionsPage() {
   const [label, setLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const listQuery = useQuery({
+  const listQuery = useInfiniteQuery({
     queryKey: ['inspections'],
-    queryFn: () => apiRequest<InspectionSummary[]>('/inspections'),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      apiRequestWithMeta<InspectionSummary[]>(
+        pageParam ? `/inspections?limit=50&cursor=${encodeURIComponent(pageParam)}` : '/inspections?limit=50',
+      ),
+    getNextPageParam: (lastPage) => (lastPage.meta?.hasMore ? lastPage.meta.nextCursor ?? undefined : undefined),
   });
 
-  const activeInspectionId = selectedId ?? listQuery.data?.[0]?.id ?? null;
+  const inspectionRows = (listQuery.data?.pages ?? []).flatMap((p) => p.data);
+  const activeInspectionId = selectedId ?? inspectionRows[0]?.id ?? null;
 
   const detailQuery = useQuery({
     queryKey: ['inspection', activeInspectionId],
@@ -222,7 +228,7 @@ export function InspectionsPage() {
               </button>
             </div>
           )}
-          {(listQuery.data ?? []).map((item) => (
+          {inspectionRows.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -260,6 +266,16 @@ export function InspectionsPage() {
               </div>
             </button>
           ))}
+          {listQuery.hasNextPage && (
+            <button
+              type="button"
+              disabled={listQuery.isFetchingNextPage}
+              onClick={() => void listQuery.fetchNextPage()}
+              className="w-full rounded-xl border border-[#DEC6B1] bg-[#FAF4EE] px-4 py-2 text-xs font-semibold text-[#6D4123] hover:bg-[#F5EBE1] disabled:opacity-50"
+            >
+              {listQuery.isFetchingNextPage ? 'Loading...' : 'Load More Inspections'}
+            </button>
+          )}
         </div>
 
         <div className="lg:col-span-8">

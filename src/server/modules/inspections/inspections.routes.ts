@@ -110,8 +110,12 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       preHandler: authenticateRequest,
       schema: {
         tags: ['Inspections'],
-        summary: 'List inspections (role-scoped: Supervisor sees assigned only)',
+        summary: 'List inspections with cursor pagination (role-scoped: Supervisor sees assigned only)',
         security: [{ bearerAuth: [] }],
+        querystring: z.object({
+          limit: z.coerce.number().int().min(1).max(100).default(50),
+          cursor: z.string().uuid().optional(),
+        }),
       },
     },
     async (request, reply) => {
@@ -122,7 +126,9 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       const canCapture = hasPermission(principal, 'inspections.capture_assigned');
       if (!canReadAll && !canCapture) throw new ForbiddenError('Insufficient inspection permission');
 
-      const inspections = await withTenantDb(principal.tenantId, async (tx) => {
+      const { limit, cursor } = request.query;
+
+      const { inspections, nextCursor, hasMore } = await withTenantDb(principal.tenantId, async (tx) => {
         let supervisorFilter: string | undefined;
         if (!canReadAll) {
           const self = await tx.tenantUser.findUnique({
@@ -132,7 +138,7 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           supervisorFilter = self.id;
         }
 
-        const list = await tx.inspection.findMany({
+        const rows = await tx.inspection.findMany({
           where: {
             tenantId: principal.tenantId!,
             ...(supervisorFilter ? { inspectorTenantUserId: supervisorFilter } : {}),
@@ -141,8 +147,14 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
             appointment: { select: { appointmentNumber: true, scheduledStart: true, scheduledEnd: true } },
             _count: { select: { rooms: true, measurements: true, serviceSelections: true } },
           },
-          orderBy: { updatedAt: 'desc' },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          take: limit + 1,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
         });
+
+        const hasMoreRows = rows.length > limit;
+        const list = hasMoreRows ? rows.slice(0, limit) : rows;
+        const pageNextCursor = hasMoreRows ? list[list.length - 1]?.id ?? null : null;
 
         const custIds = [...new Set(list.map((i) => i.customerId))];
         const siteIds = [...new Set(list.map((i) => i.siteId))];
@@ -163,14 +175,21 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
         const custMap = new Map(customers.map((c) => [c.id, c]));
         const siteMap = new Map(sites.map((s) => [s.id, s]));
 
-        return list.map((i) => ({
-          ...i,
-          customer: custMap.get(i.customerId) ?? null,
-          site: siteMap.get(i.siteId) ?? null,
-        }));
+        return {
+          inspections: list.map((i) => ({
+            ...i,
+            customer: custMap.get(i.customerId) ?? null,
+            site: siteMap.get(i.siteId) ?? null,
+          })),
+          nextCursor: pageNextCursor,
+          hasMore: hasMoreRows,
+        };
       });
 
-      return reply.status(200).send({ data: inspections, meta: { requestId: request.id } });
+      return reply.status(200).send({
+        data: inspections,
+        meta: { requestId: request.id, nextCursor, hasMore },
+      });
     },
   );
 
@@ -203,8 +222,8 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           include: { inspection: true },
         });
         if (!appt) throw new NotFoundError('Appointment not found');
-        if (appt.status === 'CANCELLED') {
-          throw new ConflictError('Cannot start inspection for a cancelled appointment');
+        if (appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') {
+          throw new ConflictError(`Cannot start inspection for a ${appt.status.toLowerCase()} appointment`);
         }
 
         if (!canManageAll) {
@@ -296,10 +315,20 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
       if (!canReadAll && !canCapture) throw new ForbiddenError('Insufficient inspection permission');
 
       const data = await withTenantDb(principal.tenantId, async (tx) => {
-        await assertInspectionAccess(tx, principal.tenantId!, principal.userId, canReadAll, request.params.inspectionId);
+        const authorized = await assertInspectionAccess(
+          tx,
+          principal.tenantId!,
+          principal.userId,
+          canReadAll,
+          request.params.inspectionId,
+        );
 
         const full = await tx.inspection.findFirst({
-          where: { id: request.params.inspectionId, tenantId: principal.tenantId! },
+          where: {
+            id: request.params.inspectionId,
+            tenantId: principal.tenantId!,
+            ...(!canReadAll ? { inspectorTenantUserId: authorized.inspectorTenantUserId } : {}),
+          },
           include: {
             appointment: true,
             rooms: {
@@ -567,6 +596,28 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
           capturedOffline: request.body.capturedOffline,
         };
 
+        if (request.body.clientRefId) {
+          const existingMeas = await tx.measurement.findUnique({
+            where: {
+              inspectionId_clientRefId: {
+                inspectionId: insp.id,
+                clientRefId: request.body.clientRefId,
+              },
+            },
+            select: { id: true, roomId: true },
+          });
+          if (existingMeas && existingMeas.roomId !== (request.body.roomId ?? null)) {
+            const linkedSelections = await tx.inspectionServiceSelection.count({
+              where: { tenantId: principal.tenantId!, measurementId: existingMeas.id },
+            });
+            if (linkedSelections > 0) {
+              throw new ConflictError(
+                'Cannot move measurement to another room while service selections reference it',
+              );
+            }
+          }
+        }
+
         const savedMeas = request.body.clientRefId
           ? await tx.measurement.upsert({
               where: {
@@ -757,10 +808,7 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
         );
         const hasBatchItems = request.body.rooms.length > 0 || request.body.measurements.length > 0;
         const isClosed = insp.status === 'APPROVED' || insp.status === 'SUBMITTED';
-        const needsReplayCheck =
-          hasBatchItems &&
-          (isClosed ||
-            (request.body.expectedVersion !== undefined && request.body.expectedVersion !== insp.version));
+        const needsReplayCheck = hasBatchItems;
 
         if (needsReplayCheck) {
           const canCheckReplay =
@@ -898,10 +946,12 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
               'OFFLINE_SYNC_CONFLICT',
             );
           }
-          throw new ConflictError(
-            `Offline sync version conflict: expected ${request.body.expectedVersion}, current ${insp.version}`,
-            'OFFLINE_SYNC_CONFLICT',
-          );
+          if (request.body.expectedVersion !== undefined && request.body.expectedVersion !== insp.version) {
+            throw new ConflictError(
+              `Offline sync version conflict: expected ${request.body.expectedVersion}, current ${insp.version}`,
+              'OFFLINE_SYNC_CONFLICT',
+            );
+          }
         }
         if (isClosed) {
           throw new ConflictError(
@@ -987,6 +1037,26 @@ export async function registerInspectionRoutes(app: FastifyInstance): Promise<vo
                 throw new ValidationError(`Unresolved roomClientRefId "${m.roomClientRefId}"`);
               }
               resolvedRoomId = existingRm.id;
+            }
+          }
+
+          const existingSyncMeas = await tx.measurement.findUnique({
+            where: {
+              inspectionId_clientRefId: {
+                inspectionId: insp.id,
+                clientRefId: m.clientRefId,
+              },
+            },
+            select: { id: true, roomId: true },
+          });
+          if (existingSyncMeas && existingSyncMeas.roomId !== resolvedRoomId) {
+            const linkedSelections = await tx.inspectionServiceSelection.count({
+              where: { tenantId: principal.tenantId!, measurementId: existingSyncMeas.id },
+            });
+            if (linkedSelections > 0) {
+              throw new ConflictError(
+                'Cannot move measurement to another room while service selections reference it',
+              );
             }
           }
 
