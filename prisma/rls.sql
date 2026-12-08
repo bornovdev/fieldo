@@ -19,7 +19,7 @@ BEGIN
       RAISE EXCEPTION 'Existing role fieldo_tenant_user must not have SUPERUSER privilege';
     END IF;
 
-    ALTER ROLE fieldo_tenant_user NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    ALTER ROLE fieldo_tenant_user NOLOGIN NOBYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
 END $$;
 
