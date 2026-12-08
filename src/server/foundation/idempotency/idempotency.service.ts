@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../database/prisma.js';
 import { ConflictError } from '../errors/app-error.js';
@@ -29,13 +30,15 @@ export async function executeIdempotent<T>(params: {
       };
     }
 
+    const claimId = crypto.randomUUID();
+    const claimPayload = { __pending: true, claimId } as Prisma.InputJsonValue;
     const claimExpiry = new Date(Date.now() + 5 * 60_000);
     let claimed = false;
     try {
       if (existing && existing.expiresAt <= now) {
         const res = await prisma.idempotencyRecord.updateMany({
           where: { scopeKey: params.scopeKey, expiresAt: { lte: now } },
-          data: { statusCode: 0, responseJson: { __pending: true } as Prisma.InputJsonValue, expiresAt: claimExpiry },
+          data: { statusCode: 0, responseJson: claimPayload, expiresAt: claimExpiry },
         });
         claimed = res.count > 0;
       } else if (!existing) {
@@ -43,7 +46,7 @@ export async function executeIdempotent<T>(params: {
           data: {
             scopeKey: params.scopeKey,
             statusCode: 0,
-            responseJson: { __pending: true } as Prisma.InputJsonValue,
+            responseJson: claimPayload,
             expiresAt: claimExpiry,
           },
         });
@@ -61,19 +64,40 @@ export async function executeIdempotent<T>(params: {
       throw new ConflictError('A request with this Idempotency-Key is already in progress', 'IDEMPOTENCY_IN_PROGRESS');
     }
 
+    const claimDeadline = Date.now() + 15 * 60_000;
+    const leaseRenewTimer = setInterval(() => {
+      const nowMs = Date.now();
+      if (nowMs >= claimDeadline) {
+        clearInterval(leaseRenewTimer);
+        return;
+      }
+      const nextExpiry = new Date(Math.min(nowMs + 5 * 60_000, claimDeadline));
+      void prisma.idempotencyRecord
+        .updateMany({
+          where: { scopeKey: params.scopeKey, statusCode: 0, responseJson: { equals: claimPayload } },
+          data: { expiresAt: nextExpiry },
+        })
+        .catch(() => undefined);
+    }, 60_000);
+    leaseRenewTimer.unref?.();
+
     let result: { statusCode: number; body: T };
     try {
       result = await params.handler();
     } catch (err) {
       await prisma.idempotencyRecord
-        .deleteMany({ where: { scopeKey: params.scopeKey, statusCode: 0, expiresAt: claimExpiry } })
+        .deleteMany({
+          where: { scopeKey: params.scopeKey, statusCode: 0, responseJson: { equals: claimPayload } },
+        })
         .catch(() => undefined);
       throw err;
+    } finally {
+      clearInterval(leaseRenewTimer);
     }
 
     const expiresAt = new Date(Date.now() + (params.ttlSeconds ?? 86400) * 1000);
     const finalized = await prisma.idempotencyRecord.updateMany({
-      where: { scopeKey: params.scopeKey, statusCode: 0 },
+      where: { scopeKey: params.scopeKey, statusCode: 0, responseJson: { equals: claimPayload } },
       data: {
         statusCode: result.statusCode,
         responseJson: result.body as Prisma.InputJsonValue,

@@ -313,7 +313,12 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
                 reportType: z.string(),
                 rows: z.array(z.record(z.unknown())),
               }),
-              meta: z.object({ requestId: z.string() }),
+              meta: z.object({
+                requestId: z.string(),
+                truncated: z.boolean().optional(),
+                limit: z.number().int().optional(),
+                notice: z.string().optional(),
+              }),
             }),
             z.string(),
           ]),
@@ -326,6 +331,7 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
       assertPermission(principal, 'reports.read');
 
       const { reportType } = request.params;
+      let isTruncated = false;
       const rows = await withTenantDb(principal.tenantId, async (tx) => {
         if (reportType === 'enquiries') {
           const grouped = await tx.enquiry.groupBy({
@@ -361,12 +367,14 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
         }
         if (reportType === 'finance') {
           if (request.query.format !== 'csv') {
-            const invs = await tx.invoice.findMany({
+            const rawInvs = await tx.invoice.findMany({
               where: { tenantId: principal.tenantId!, status: { not: 'VOID' } },
               select: { invoiceNumber: true, status: true, currency: true, totalAmount: true, paidAmount: true, issuedAt: true },
               orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              take: 200,
+              take: 201,
             });
+            isTruncated = rawInvs.length > 200;
+            const invs = isTruncated ? rawInvs.slice(0, 200) : rawInvs;
             return invs.map((i) => ({
               invoiceNumber: i.invoiceNumber,
               status: i.status,
@@ -451,7 +459,19 @@ export async function registerReportRoutes(app: FastifyInstance): Promise<void> 
           .send(toCsv(rows));
       }
 
-      return reply.status(200).send({ data: { reportType, rows }, meta: { requestId: request.id } });
+      return reply.status(200).send({
+        data: { reportType, rows },
+        meta: {
+          requestId: request.id,
+          ...(isTruncated
+            ? {
+                truncated: true,
+                limit: 200,
+                notice: 'Showing the latest 200 non-void invoices. Export CSV for the complete report.',
+              }
+            : {}),
+        },
+      });
     },
   );
 }

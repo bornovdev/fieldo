@@ -158,15 +158,21 @@ export function AppointmentsPage() {
   };
 
   const fromLocalInput = (wallTime: string) => {
-    const [datePart, timePart] = wallTime.split('T');
-    const [y, m, d] = (datePart ?? '').split('-').map(Number);
-    const [hh, mm] = (timePart ?? '').split(':').map(Number);
-    const utcGuess = Date.UTC(y!, (m ?? 1) - 1, d!, hh ?? 0, mm ?? 0, 0);
-    const tzWallAtGuess = toLocalInput(new Date(utcGuess).toISOString());
-    const [gy, gm, gd] = tzWallAtGuess.slice(0, 10).split('-').map(Number);
-    const [gh, gmin] = tzWallAtGuess.slice(11, 16).split(':').map(Number);
-    const offsetMs = Date.UTC(gy!, (gm ?? 1) - 1, gd!, gh ?? 0, gmin ?? 0, 0) - utcGuess;
-    return new Date(utcGuess - offsetMs).toISOString();
+    const parseWall = (wt: string) => {
+      const [datePart, timePart] = wt.split('T');
+      const [y, m, d] = (datePart ?? '').split('-').map(Number);
+      const [hh, mm] = (timePart ?? '').split(':').map(Number);
+      return Date.UTC(y!, (m ?? 1) - 1, d!, hh ?? 0, mm ?? 0, 0);
+    };
+    const targetWallMs = parseWall(wallTime);
+    let candidate = targetWallMs;
+    for (let i = 0; i < 2; i += 1) {
+      const observedWallMs = parseWall(toLocalInput(new Date(candidate).toISOString()));
+      const diff = targetWallMs - observedWallMs;
+      if (diff === 0) break;
+      candidate += diff;
+    }
+    return new Date(candidate).toISOString();
   };
 
   const rescheduleMut = useMutation({

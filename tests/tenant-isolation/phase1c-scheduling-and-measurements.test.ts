@@ -221,7 +221,32 @@ describe('Phase 1C Scheduling, Concurrent Conflict Prevention, Measurements & Of
       },
     });
     expect(newerEditRes.statusCode).toBe(200);
+    const newerVersion = newerEditRes.json().data.version as number;
     expect(newerEditRes.json().data.measurements[0].calculatedQuantity).toBe('140');
+
+    // Identical measurement-only replay with length 14 leaves version unchanged
+    const replayUpdatedRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/inspections/${inspectionId}/sync`,
+      headers: { authorization: `Bearer ${supToken}` },
+      payload: {
+        rooms: [{ clientRefId: 'offline-room-1', name: 'Master Bedroom' }],
+        measurements: [
+          {
+            clientRefId: 'offline-meas-1',
+            roomClientRefId: 'offline-room-1',
+            measurementType: 'AREA',
+            inputUnit: 'ft',
+            length: 14,
+            breadth: 10,
+            capturedOffline: true,
+          },
+        ],
+      },
+    });
+    expect(replayUpdatedRes.statusCode).toBe(200);
+    expect(replayUpdatedRes.json().data.version).toBe(newerVersion);
+    expect(replayUpdatedRes.json().data.measurements[0].calculatedQuantity).toBe('140');
 
     const staleRetryRes = await app.inject({
       method: 'POST',

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
-import { apiRequest } from '@/api/client';
+import { apiRequest, apiRequestWithMeta } from '@/api/client';
 import { useAuth } from '@/app/auth-context';
 
 type ReportType = 'enquiries' | 'appointments' | 'quotations' | 'jobs' | 'finance' | 'workload';
@@ -24,9 +24,10 @@ export function ReportsPage() {
   const reportQuery = useQuery({
     queryKey: ['report', activeTenant?.id, reportType],
     queryFn: () =>
-      apiRequest<{ reportType: ReportType; rows: Array<Record<string, unknown>> }>(
-        `/reports/${reportType}`,
-      ),
+      apiRequestWithMeta<
+        { reportType: ReportType; rows: Array<Record<string, unknown>> },
+        { requestId?: string; truncated?: boolean; limit?: number; notice?: string }
+      >(`/reports/${reportType}`),
   });
 
   const downloadGenRef = useRef<Partial<Record<ReportType, number>>>({});
@@ -57,7 +58,11 @@ export function ReportsPage() {
     }
   };
 
-  const rows = reportQuery.data?.rows ?? [];
+  const rows = reportQuery.data?.data.rows ?? [];
+  const truncNotice = reportQuery.data?.meta?.truncated
+    ? (reportQuery.data.meta.notice ??
+      `Showing the latest ${reportQuery.data.meta.limit ?? 200} records. Export CSV for the complete report.`)
+    : null;
   const columns = rows.length > 0 ? Object.keys(rows[0]!) : [];
 
   return (
@@ -98,6 +103,11 @@ export function ReportsPage() {
         ))}
       </div>
 
+      {truncNotice && (
+        <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-sm font-medium text-[#B45309]">
+          {truncNotice}
+        </div>
+      )}
       {downloadError && (
         <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-medium text-[#DC2626]">
           {downloadError}

@@ -134,7 +134,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         throw new ForbiddenError('Missing appointments permission');
       }
 
-      const appointments = await withTenantDb(principal.tenantId, async (tx) => {
+      const { appointments, nextCursor, hasMore } = await withTenantDb(principal.tenantId, async (tx) => {
         let supervisorFilter: string | undefined;
         if (!canReadAll) {
           const selfMembership = await tx.tenantUser.findUnique({
@@ -146,7 +146,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
 
         const defaultFrom = new Date(Date.now() - 7 * 24 * 3600_000);
         const defaultTo = new Date(Date.now() + 90 * 24 * 3600_000);
-        const list = await tx.appointment.findMany({
+        const rawList = await tx.appointment.findMany({
           where: {
             tenantId: principal.tenantId!,
             ...(supervisorFilter ? { assignedSupervisorId: supervisorFilter } : {}),
@@ -166,9 +166,13 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
             inspection: { select: { id: true, status: true } },
           },
           orderBy: [{ scheduledStart: 'asc' }, { id: 'asc' }],
-          take: request.query.limit,
+          take: request.query.limit + 1,
           ...(request.query.cursor ? { cursor: { id: request.query.cursor }, skip: 1 } : {}),
         });
+
+        const hasMoreRows = rawList.length > request.query.limit;
+        const list = hasMoreRows ? rawList.slice(0, request.query.limit) : rawList;
+        const pageNextCursor = hasMoreRows ? list[list.length - 1]?.id ?? null : null;
 
         // Enrich with customer, site & supervisor names within same tenant transaction
         const customerIds = [...new Set(list.map((a) => a.customerId))];
@@ -200,15 +204,22 @@ export async function registerAppointmentRoutes(app: FastifyInstance): Promise<v
         const siteMap = new Map(sites.map((s) => [s.id, s]));
         const supMap = new Map(sups.map((s) => [s.id, { id: s.id, fullName: s.user.fullName, phone: s.user.phone }]));
 
-        return list.map((a) => ({
-          ...a,
-          customer: custMap.get(a.customerId) ?? null,
-          site: siteMap.get(a.siteId) ?? null,
-          assignedSupervisor: a.assignedSupervisorId ? supMap.get(a.assignedSupervisorId) ?? null : null,
-        }));
+        return {
+          appointments: list.map((a) => ({
+            ...a,
+            customer: custMap.get(a.customerId) ?? null,
+            site: siteMap.get(a.siteId) ?? null,
+            assignedSupervisor: a.assignedSupervisorId ? supMap.get(a.assignedSupervisorId) ?? null : null,
+          })),
+          nextCursor: pageNextCursor,
+          hasMore: hasMoreRows,
+        };
       });
 
-      return reply.status(200).send({ data: appointments, meta: { requestId: request.id } });
+      return reply.status(200).send({
+        data: appointments,
+        meta: { requestId: request.id, nextCursor, hasMore },
+      });
     },
   );
 

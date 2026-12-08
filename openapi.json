@@ -6400,6 +6400,15 @@
                       "properties": {
                         "requestId": {
                           "type": "string"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        },
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "notice": {
+                          "type": "string"
                         }
                       },
                       "required": [

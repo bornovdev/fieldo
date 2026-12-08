@@ -528,7 +528,10 @@ export function QuotationsPage() {
                       <span>Lock &amp; Send Quote</span>
                     </button>
                   )}
-                  {canWrite && activeVersion.isLocked && activeVersion.status === 'SENT' && !shareTarget && (
+                  {canWrite &&
+                    activeVersion.isLocked &&
+                    activeVersion.status === 'SENT' &&
+                    (!shareTarget || shareTarget.versionNumber !== activeVersion.versionNumber) && (
                     <button
                       type="button"
                       disabled={reissueLinkMut.isPending}

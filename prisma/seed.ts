@@ -243,8 +243,9 @@ async function main() {
   const ownerRoleId = roleIdByCode.get('TENANT_OWNER')!;
   const supervisorRoleId = roleIdByCode.get('SUPERVISOR')!;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${demoTenant.id}, true)`;
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${demoTenant.id}, true)`;
 
     await tx.platformTenantBillingConfig.upsert({
       where: { tenantId: demoTenant.id },
@@ -571,7 +572,7 @@ async function main() {
         });
       }
     }
-  });
+  }, { timeout: 30_000, maxWait: 10_000 });
 
   console.log('Seed completed.');
 }
